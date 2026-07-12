@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 pub trait UiSideEffects: Send + Sync {
-    /// A successful scan: install the new library, shut down the old engine,
-    /// spawn a new one, rewire the selection/activation handlers, refresh the
-    /// view model, and call `bind` on the upgraded window.
+    /// A successful scan: install the new library via `Command::SetLibrary` on
+    /// the persistent engine, rewire the selection/activation handlers, refresh
+    /// the view model, and call `bind` on the upgraded window.
     fn apply_library(&self, path: PathBuf, tracks: Vec<Track>);
 
     /// A failed scan: surface the error in the banner without disturbing the
@@ -33,7 +33,7 @@ pub struct EngineLink {
     pub track_ids: Vec<TrackId>,
 }
 
-fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLink {
+pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLink {
     use bangrs_audio::{AudioEngine, CpalEngine};
 
     let (cmd_tx, cmd_rx) = mpsc::sync_channel(32);
@@ -55,7 +55,7 @@ fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLink {
 }
 
 pub struct MainSideEffects {
-    pub link: Arc<Mutex<Option<EngineLink>>>,
+    pub link: Arc<Mutex<EngineLink>>,
     pub vm: Arc<Mutex<ViewModel>>,
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
@@ -66,13 +66,13 @@ impl UiSideEffects for MainSideEffects {
         let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
         let library = Arc::new(Library::new(tracks));
 
-        if let Some(old) = self.link.lock().unwrap().take() {
-            let _ = old.handle.shutdown();
+        {
+            let mut link = self.link.lock().unwrap();
+            let _ = link.handle.set_library(library.clone());
+            let sink: Arc<dyn CommandSink> = Arc::new(link.handle.clone());
+            *self.handlers.lock().unwrap() = Some(wire_handlers(sink, Arc::new(track_ids.clone())));
+            link.track_ids = track_ids;
         }
-        let new_link = spawn_engine(library.clone(), track_ids.clone());
-        let sink: Arc<dyn CommandSink> = Arc::new(new_link.handle.clone());
-        *self.handlers.lock().unwrap() = Some(wire_handlers(sink, Arc::new(track_ids)));
-        *self.link.lock().unwrap() = Some(new_link);
 
         let updated = self.vm.lock().unwrap().clone().set_library(library);
         *self.vm.lock().unwrap() = updated;
