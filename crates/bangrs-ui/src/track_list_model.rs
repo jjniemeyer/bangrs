@@ -5,7 +5,7 @@
 //! projection cost is paid once per library swap rather than on every timer tick.
 
 use bangrs_core::TrackRow;
-use slint::{Model, ModelNotify, ModelTracker, StandardListViewItem};
+use slint::{Model, ModelNotify, ModelTracker, SharedString, StandardListViewItem};
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
@@ -29,13 +29,26 @@ impl TrackListModel {
     }
 
     /// Replace all rows, projecting each `TrackRow` once. Emits a reset notification.
-    pub fn replace_all(&self, _src_rows: &[TrackRow]) {
-        todo!()
+    pub fn replace_all(&self, src_rows: &[TrackRow]) {
+        let projected: Vec<TrackListRow> = src_rows
+            .iter()
+            .map(|t| TrackListRow {
+                src: t.clone(),
+                view: Self::project(t),
+            })
+            .collect();
+        *self.rows.borrow_mut() = projected;
+        self.notify.reset();
     }
 
     /// Pure projection `TrackRow` -> `StandardListViewItem`.
-    pub fn project(_t: &TrackRow) -> StandardListViewItem {
-        todo!()
+    pub fn project(t: &TrackRow) -> StandardListViewItem {
+        let label = if t.artist.is_empty() {
+            t.title.clone()
+        } else {
+            format!("{} — {}", t.artist, t.title)
+        };
+        StandardListViewItem::from(SharedString::from(label))
     }
 
     /// Read-only access to current rows.
@@ -48,11 +61,11 @@ impl Model for TrackListModel {
     type Data = StandardListViewItem;
 
     fn row_count(&self) -> usize {
-        todo!()
+        self.rows.borrow().len()
     }
 
-    fn row_data(&self, _row: usize) -> Option<Self::Data> {
-        todo!()
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        self.rows.borrow().get(row).map(|r| r.view.clone())
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
