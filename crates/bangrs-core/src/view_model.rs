@@ -9,6 +9,8 @@ pub struct ViewModel {
     pub current_track: Option<TrackId>,
     pub position_ms: u64,
     pub tracks: Vec<TrackRow>,
+    /// `None` = no error. Cleared by PlaybackStarted / PlaybackResumed / TrackEnded
+    /// and by `set_library`; set by TrackFailed / FatalError (latest reason wins).
     pub error_banner: Option<String>,
 }
 
@@ -19,6 +21,7 @@ impl ViewModel {
                 self.is_playing = true;
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
+                self.error_banner = None;
             }
             Event::PlaybackPaused => {
                 self.is_playing = false;
@@ -27,6 +30,7 @@ impl ViewModel {
             Event::PlaybackResumed => {
                 self.is_playing = true;
                 self.is_paused = false;
+                self.error_banner = None;
             }
             Event::PlaybackStopped => {
                 self.is_playing = false;
@@ -36,6 +40,7 @@ impl ViewModel {
             Event::TrackEnded { .. } => {
                 self.is_playing = false;
                 self.current_track = None;
+                self.error_banner = None;
             }
             Event::TrackFailed { reason, .. } => {
                 self.error_banner = Some(reason.clone());
@@ -51,6 +56,7 @@ impl ViewModel {
     }
     pub fn set_library(mut self, lib: Arc<Library>) -> Self {
         self.tracks = lib.iter().map(TrackRow::from).collect();
+        self.error_banner = None;
         self
     }
 }
