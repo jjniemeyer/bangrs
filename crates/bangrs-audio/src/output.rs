@@ -197,15 +197,17 @@ impl Output for CpalOutput {
     }
 
     fn clear(&mut self) {
-        todo!()
+        // Go quiet first, so the callback cannot observe the emptied ring.
+        self.live.store(false, Ordering::Release);
+        self.ring.lock().expect("ring poisoned").clear();
     }
 
     fn start(&mut self) {
-        todo!()
+        self.live.store(true, Ordering::Release);
     }
 
     fn is_live(&self) -> bool {
-        todo!()
+        self.live.load(Ordering::Acquire)
     }
 }
 
@@ -222,19 +224,23 @@ impl Output for FakeOutput {
     }
 
     fn buffered_samples(&self) -> usize {
-        todo!()
+        self.buffers.iter().map(Vec::len).sum()
     }
 
     fn clear(&mut self) {
-        todo!()
+        self.live = false;
+        self.buffers.clear();
     }
 
     fn start(&mut self) {
-        todo!()
+        if !self.live {
+            self.live = true;
+            self.start_count += 1;
+        }
     }
 
     fn is_live(&self) -> bool {
-        todo!()
+        self.live
     }
 }
 
