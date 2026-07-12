@@ -134,4 +134,60 @@ mod tests {
         let vm = ViewModel::default().set_library(lib);
         assert_eq!(vm.tracks.len(), 3);
     }
+
+    fn banner_vm() -> ViewModel {
+        ViewModel { error_banner: Some("prev".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn playback_started_clears_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackStarted { track_id: TrackId(1) });
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn playback_resumed_clears_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackResumed);
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn track_ended_clears_banner() {
+        let vm = banner_vm().apply(&Event::TrackEnded { track_id: TrackId(1) });
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn playback_paused_does_not_clear_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackPaused);
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn playback_stopped_does_not_clear_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackStopped);
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn position_update_does_not_clear_banner() {
+        // Regression guard for the 200 ms position cadence — a clear here would
+        // erase any banner almost immediately.
+        let vm = banner_vm().apply(&Event::PositionUpdate { ms: 5000 });
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn track_failed_replaces_banner() {
+        let vm = banner_vm()
+            .apply(&Event::TrackFailed { track_id: TrackId(1), reason: "new".into() });
+        assert_eq!(vm.error_banner, Some("new".into()));
+    }
+
+    #[test]
+    fn set_library_clears_banner() {
+        let vm = banner_vm().set_library(Arc::new(Library::new(vec![sample_track(1)])));
+        assert_eq!(vm.error_banner, None);
+        assert_eq!(vm.tracks.len(), 1);
+    }
 }
