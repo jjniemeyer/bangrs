@@ -58,6 +58,7 @@ pub struct MainSideEffects {
     pub link: Arc<Mutex<EngineLink>>,
     pub vm: Arc<Mutex<ViewModel>>,
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
+    pub selected_row: Arc<Mutex<i32>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
 }
 
@@ -74,6 +75,10 @@ impl UiSideEffects for MainSideEffects {
             link.track_ids = track_ids;
         }
 
+        // A row index from the old library means nothing in the new one — leaving
+        // it set would arm Play with an arbitrary track at the stale index.
+        *self.selected_row.lock().unwrap() = -1;
+
         let updated = self.vm.lock().unwrap().clone().set_library(library);
         *self.vm.lock().unwrap() = updated;
 
@@ -86,6 +91,7 @@ impl UiSideEffects for MainSideEffects {
             {
                 m.replace_all(&vm.tracks);
             }
+            w.set_selected_row(-1);
             crate::bind(&w, &vm);
         }
     }

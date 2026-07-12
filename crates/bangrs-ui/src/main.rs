@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
         link: link.clone(),
         vm: vm.clone(),
         handlers: handlers.clone(),
+        selected_row: selected_row.clone(),
         window_weak: window.as_weak(),
     });
 
