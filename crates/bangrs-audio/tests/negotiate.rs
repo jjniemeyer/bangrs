@@ -1,4 +1,4 @@
-use bangrs_audio::negotiate::{negotiate_config, ChosenConfig, ConfigRange, SampleFormat};
+use bangrs_audio::negotiate::{ChosenConfig, ConfigRange, SampleFormat, negotiate_config};
 
 fn r(min: u32, max: u32, ch: u16, fmt: SampleFormat) -> ConfigRange {
     ConfigRange {
