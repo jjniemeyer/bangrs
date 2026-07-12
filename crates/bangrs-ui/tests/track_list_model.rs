@@ -28,8 +28,14 @@ fn replace_all_sets_rows() {
         row(3, "Artist C", "Song C"),
     ]);
     assert_eq!(model.row_count(), 3);
-    assert_eq!(model.row_data(0).unwrap().text.as_str(), "Artist A — Song A");
-    assert_eq!(model.row_data(2).unwrap().text.as_str(), "Artist C — Song C");
+    assert_eq!(
+        model.row_data(0).unwrap().text.as_str(),
+        "Artist A — Song A"
+    );
+    assert_eq!(
+        model.row_data(2).unwrap().text.as_str(),
+        "Artist C — Song C"
+    );
 }
 
 #[test]
@@ -56,7 +62,10 @@ fn replace_all_replaces_existing() {
     model.replace_all(&[row(99, "New", "New Title"), row(100, "New2", "New Title 2")]);
     assert_eq!(model.row_count(), 2);
     assert_eq!(model.row_data(0).unwrap().text.as_str(), "New — New Title");
-    assert_eq!(model.row_data(1).unwrap().text.as_str(), "New2 — New Title 2");
+    assert_eq!(
+        model.row_data(1).unwrap().text.as_str(),
+        "New2 — New Title 2"
+    );
 }
 
 #[test]
@@ -68,7 +77,10 @@ fn projection_uses_title_only_when_artist_empty() {
 #[test]
 fn projection_formats_artist_title() {
     let t = row(1, "The Band", "The Song");
-    assert_eq!(TrackListModel::project(&t).text.as_str(), "The Band — The Song");
+    assert_eq!(
+        TrackListModel::project(&t).text.as_str(),
+        "The Band — The Song"
+    );
 }
 
 #[test]

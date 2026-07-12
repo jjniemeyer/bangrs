@@ -6,7 +6,7 @@
 
 use bangrs_audio::{Command, HandleError};
 use bangrs_core::TrackId;
-use bangrs_ui::handlers::{wire_handlers, ActivationHandler, CommandSink, SelectionHandler};
+use bangrs_ui::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -33,9 +33,7 @@ impl FakeSink {
     }
 }
 
-fn fake_setup(
-    track_ids: Vec<TrackId>,
-) -> (Arc<FakeSink>, SelectionHandler, ActivationHandler) {
+fn fake_setup(track_ids: Vec<TrackId>) -> (Arc<FakeSink>, SelectionHandler, ActivationHandler) {
     let fake = Arc::new(FakeSink::default());
     let sink: Arc<dyn CommandSink> = fake.clone();
     let track_ids_arc = Arc::new(track_ids);

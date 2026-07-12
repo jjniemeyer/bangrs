@@ -42,7 +42,9 @@ struct SpyState {
 
 impl Default for SpyDispatcher {
     fn default() -> Self {
-        Self { inner: Mutex::new(SpyState::default()) }
+        Self {
+            inner: Mutex::new(SpyState::default()),
+        }
     }
 }
 

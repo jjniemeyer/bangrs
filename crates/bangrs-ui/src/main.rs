@@ -1,11 +1,11 @@
 use bangrs_core::ViewModel;
-use slint::ComponentHandle;
 use bangrs_scan::{FilesystemScanner, Scanner};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
-use bangrs_ui::{bind, on_pick_library, MainWindow, PickState};
+use bangrs_ui::{MainWindow, PickState, bind, on_pick_library};
+use slint::ComponentHandle;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
