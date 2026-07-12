@@ -338,20 +338,15 @@ impl AudioEngine for FakeEngine {
         tx: Sender<Event>,
         _position: Arc<AtomicU64>,
     ) {
-        loop {
-            match rx.recv() {
-                Ok(cmd) => {
-                    if let Ok(mut log) = self.received.lock() {
-                        log.push(cmd.clone());
-                    }
-                    if matches!(cmd, Command::Shutdown) {
-                        break;
-                    }
-                    for ev in self.scripted_events.iter() {
-                        tx.send(ev.clone()).ok();
-                    }
-                }
-                Err(_) => break,
+        while let Ok(cmd) = rx.recv() {
+            if let Ok(mut log) = self.received.lock() {
+                log.push(cmd.clone());
+            }
+            if matches!(cmd, Command::Shutdown) {
+                break;
+            }
+            for ev in self.scripted_events.iter() {
+                tx.send(ev.clone()).ok();
             }
         }
     }
