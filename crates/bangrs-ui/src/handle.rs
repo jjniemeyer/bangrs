@@ -82,6 +82,18 @@ mod tests {
     }
 
     #[test]
+    fn handle_set_library_sends_command() {
+        use bangrs_core::Library;
+        let (h, rx) = fresh_handle();
+        let lib = Arc::new(Library::new(Vec::new()));
+        h.set_library(lib.clone()).unwrap();
+        match rx.try_recv().unwrap() {
+            Command::SetLibrary(l) => assert!(Arc::ptr_eq(&l, &lib)),
+            other => panic!("expected SetLibrary, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn queue_full_returns_error() {
         let (tx, _rx) = mpsc::sync_channel(1);
         let pos = Arc::new(AtomicU64::new(0));

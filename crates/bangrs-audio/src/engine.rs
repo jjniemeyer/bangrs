@@ -379,4 +379,34 @@ mod tests {
             track_id: TrackId(1)
         }));
     }
+
+    #[test]
+    fn fake_engine_records_set_library() {
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel(32);
+        let (ev_tx, _ev_rx) = crossbeam_channel::bounded(64);
+        let position = Arc::new(AtomicU64::new(0));
+        let received = Arc::new(Mutex::new(Vec::new()));
+
+        let engine = FakeEngine {
+            scripted_events: vec![],
+            received: received.clone(),
+        };
+        let a = Arc::new(Library::new(vec![]));
+        let b = Arc::new(Library::new(vec![]));
+
+        cmd_tx.send(Command::SetLibrary(a.clone())).unwrap();
+        cmd_tx.send(Command::SetLibrary(b.clone())).unwrap();
+        cmd_tx.send(Command::Shutdown).unwrap();
+        engine.run(Arc::new(Library::new(vec![])), cmd_rx, ev_tx, position);
+
+        let log = received.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            3,
+            "expected exactly 3 recorded commands, got {log:?}"
+        );
+        assert_eq!(log[0], Command::SetLibrary(a));
+        assert_eq!(log[1], Command::SetLibrary(b));
+        assert_eq!(log[2], Command::Shutdown);
+    }
 }
