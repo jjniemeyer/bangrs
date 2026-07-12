@@ -20,7 +20,9 @@ fn sample(id: u64) -> Track {
 
 #[test]
 fn fake_yields_scripted_items() {
-    let fake = FakeScanner { items: vec![Ok(sample(1)), Ok(sample(2))] };
+    let fake = FakeScanner {
+        items: vec![Ok(sample(1)), Ok(sample(2))],
+    };
     let out: Vec<_> = fake.scan(Path::new("/ignored")).collect();
     assert_eq!(out.len(), 2);
     assert!(out.iter().all(|r| r.is_ok()));
