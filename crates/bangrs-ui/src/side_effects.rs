@@ -10,6 +10,7 @@ use crate::handlers::{wire_handlers, ActivationHandler, CommandSink, SelectionHa
 use crate::PlayerHandle;
 use bangrs_audio::Event;
 use bangrs_core::{Library, Track, TrackId, ViewModel};
+use slint::Model;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc, Mutex};
@@ -78,6 +79,13 @@ impl UiSideEffects for MainSideEffects {
 
         if let Some(w) = self.window_weak.upgrade() {
             let vm = self.vm.lock().unwrap();
+            if let Some(m) = w
+                .get_tracks()
+                .as_any()
+                .downcast_ref::<crate::TrackListModel>()
+            {
+                m.replace_all(&vm.tracks);
+            }
             crate::bind(&w, &vm);
         }
     }

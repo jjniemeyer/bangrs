@@ -13,6 +13,7 @@ fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
     let window = MainWindow::new()?;
+    window.set_tracks(slint::ModelRc::from(bangrs_ui::TrackListModel::new()));
 
     let vm: Arc<Mutex<ViewModel>> = Arc::new(Mutex::new(ViewModel::default()));
     let link: Arc<Mutex<Option<EngineLink>>> = Arc::new(Mutex::new(None));

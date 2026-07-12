@@ -1,6 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::error::AudioError;
@@ -8,12 +9,31 @@ use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
 
 pub trait Output: Send {
     fn write(&mut self, samples: &[f32]);
+
+    /// Samples currently buffered and not yet consumed by the device.
+    fn buffered_samples(&self) -> usize;
+
+    /// Drop all buffered samples and take the stream back out of the live
+    /// state, so it cannot drain an empty ring.
+    fn clear(&mut self);
+
+    /// Bring the stream live. Called only once the ring holds enough samples
+    /// to survive the first device callback. Idempotent.
+    fn start(&mut self);
+
+    /// Whether the device is currently pulling samples from the ring.
+    fn is_live(&self) -> bool;
 }
 
 pub struct CpalOutput {
     ring: Arc<Mutex<VecDeque<f32>>>,
     pub sample_rate: u32,
     pub channels: u16,
+    /// Shared with the device callback. While false the callback writes silence
+    /// instead of draining, so a not-yet-prefilled ring can never underrun.
+    /// `cpal::Stream` is `!Send`, so liveness is signalled by this flag rather
+    /// than by holding the stream here (`Output` must stay `Send`).
+    live: Arc<AtomicBool>,
 }
 
 impl CpalOutput {
@@ -47,32 +67,33 @@ impl CpalOutput {
         let sample_rate = config.sample_rate;
 
         let ring: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::with_capacity(1 << 16)));
+        let live = Arc::new(AtomicBool::new(false));
         let err_fn = |e| tracing::error!("cpal stream error: {e}");
 
         let stream = match sample_format {
             SampleFormat::F32 => {
-                let ring = ring.clone();
+                let (ring, live) = (ring.clone(), live.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| drain_into(&ring, data),
+                    move |data: &mut [f32], _| drain_into(&ring, &live, data),
                     err_fn,
                     None,
                 )
             }
             SampleFormat::I16 => {
-                let ring = ring.clone();
+                let (ring, live) = (ring.clone(), live.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [i16], _| drain_into_convert(&ring, data, f32_to_i16),
+                    move |data: &mut [i16], _| drain_into_convert(&ring, &live, data, f32_to_i16),
                     err_fn,
                     None,
                 )
             }
             SampleFormat::U16 => {
-                let ring = ring.clone();
+                let (ring, live) = (ring.clone(), live.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [u16], _| drain_into_convert(&ring, data, f32_to_u16),
+                    move |data: &mut [u16], _| drain_into_convert(&ring, &live, data, f32_to_u16),
                     err_fn,
                     None,
                 )
@@ -85,6 +106,9 @@ impl CpalOutput {
         }
         .map_err(|e| AudioError::Output(e.to_string()))?;
 
+        // The stream runs from here, but `live` is still false: the callback
+        // writes silence rather than draining, so the engine can prefill the
+        // ring before any real audio is pulled. `start()` flips it.
         stream.play().map_err(|e| AudioError::Output(e.to_string()))?;
 
         Ok((
@@ -92,6 +116,7 @@ impl CpalOutput {
                 ring,
                 sample_rate,
                 channels,
+                live,
             },
             stream,
         ))
@@ -126,7 +151,11 @@ pub fn collect_supported_configs() -> Result<Vec<ConfigRange>, AudioError> {
     Ok(collected)
 }
 
-fn drain_into(ring: &Arc<Mutex<VecDeque<f32>>>, out: &mut [f32]) {
+fn drain_into(ring: &Arc<Mutex<VecDeque<f32>>>, live: &Arc<AtomicBool>, out: &mut [f32]) {
+    if !live.load(Ordering::Acquire) {
+        out.fill(0.0);
+        return;
+    }
     let mut guard = ring.lock().expect("ring poisoned");
     for slot in out.iter_mut() {
         *slot = guard.pop_front().unwrap_or(0.0);
@@ -135,9 +164,14 @@ fn drain_into(ring: &Arc<Mutex<VecDeque<f32>>>, out: &mut [f32]) {
 
 fn drain_into_convert<T: Copy>(
     ring: &Arc<Mutex<VecDeque<f32>>>,
+    live: &Arc<AtomicBool>,
     out: &mut [T],
     conv: fn(f32) -> T,
 ) {
+    if !live.load(Ordering::Acquire) {
+        out.fill(conv(0.0));
+        return;
+    }
     let mut guard = ring.lock().expect("ring poisoned");
     for slot in out.iter_mut() {
         *slot = conv(guard.pop_front().unwrap_or(0.0));
@@ -152,30 +186,61 @@ fn f32_to_u16(s: f32) -> u16 {
     ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
 }
 
-impl CpalOutput {
-    pub fn buffered_samples(&self) -> usize {
-        self.ring.lock().expect("ring poisoned").len()
-    }
-    pub fn clear(&mut self) {
-        self.ring.lock().expect("ring poisoned").clear();
-    }
-}
-
 impl Output for CpalOutput {
     fn write(&mut self, samples: &[f32]) {
         let mut guard = self.ring.lock().expect("ring poisoned");
         guard.extend(samples.iter().copied());
+    }
+
+    fn buffered_samples(&self) -> usize {
+        self.ring.lock().expect("ring poisoned").len()
+    }
+
+    fn clear(&mut self) {
+        // Go quiet first, so the callback cannot observe the emptied ring.
+        self.live.store(false, Ordering::Release);
+        self.ring.lock().expect("ring poisoned").clear();
+    }
+
+    fn start(&mut self) {
+        self.live.store(true, Ordering::Release);
+    }
+
+    fn is_live(&self) -> bool {
+        self.live.load(Ordering::Acquire)
     }
 }
 
 #[derive(Default)]
 pub struct FakeOutput {
     pub buffers: Vec<Vec<f32>>,
+    pub start_count: usize,
+    live: bool,
 }
 
 impl Output for FakeOutput {
     fn write(&mut self, samples: &[f32]) {
         self.buffers.push(samples.to_vec());
+    }
+
+    fn buffered_samples(&self) -> usize {
+        self.buffers.iter().map(Vec::len).sum()
+    }
+
+    fn clear(&mut self) {
+        self.live = false;
+        self.buffers.clear();
+    }
+
+    fn start(&mut self) {
+        if !self.live {
+            self.live = true;
+            self.start_count += 1;
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        self.live
     }
 }
 
