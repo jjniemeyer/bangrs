@@ -151,7 +151,7 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
 impl AudioEngine for CpalEngine {
     fn run(
         self,
-        library: Arc<Library>,
+        mut library: Arc<Library>,
         rx: mpsc::Receiver<Command>,
         tx: Sender<Event>,
         position: Arc<AtomicU64>,
@@ -177,8 +177,9 @@ impl AudioEngine for CpalEngine {
             };
             match rx.recv_timeout(poll_timeout) {
                 Ok(Command::Shutdown) => break,
-                Ok(Command::SetLibrary(_)) => {
-                    // green implements: rebind `library`
+                Ok(Command::SetLibrary(lib)) => {
+                    // The active track keeps playing; only the lookup table changes.
+                    library = lib;
                 }
                 Ok(Command::Play(id)) => {
                     output.clear();
@@ -339,12 +340,18 @@ impl AudioEngine for FakeEngine {
     ) {
         loop {
             match rx.recv() {
-                Ok(Command::Shutdown) | Err(_) => break,
-                Ok(_) => {
+                Ok(cmd) => {
+                    if let Ok(mut log) = self.received.lock() {
+                        log.push(cmd.clone());
+                    }
+                    if matches!(cmd, Command::Shutdown) {
+                        break;
+                    }
                     for ev in self.scripted_events.iter() {
                         tx.send(ev.clone()).ok();
                     }
                 }
+                Err(_) => break,
             }
         }
     }
