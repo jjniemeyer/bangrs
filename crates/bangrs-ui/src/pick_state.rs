@@ -14,7 +14,9 @@ pub struct PickState {
 
 impl PickState {
     pub fn new() -> Self {
-        Self { seq: AtomicU64::new(0) }
+        Self {
+            seq: AtomicU64::new(0),
+        }
     }
 
     /// Issued at the start of each pick. Returns this pick's seq.

@@ -6,14 +6,14 @@
 //! (`MainSideEffects`) holds `Arc<Mutex<...>>` companions for `link`, `vm`,
 //! and `handlers`, plus a `slint::Weak<MainWindow>` for `bind` reachability.
 
-use crate::handlers::{wire_handlers, ActivationHandler, CommandSink, SelectionHandler};
 use crate::PlayerHandle;
+use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
 use bangrs_core::{Library, Track, TrackId, ViewModel};
 use slint::Model;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 pub trait UiSideEffects: Send + Sync {

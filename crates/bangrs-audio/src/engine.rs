@@ -1,17 +1,17 @@
 use crate::command::Command;
-use crate::negotiate::{negotiate_config, SampleFormat};
-use crate::output::{collect_supported_configs, CpalOutput, Output};
+use crate::negotiate::{SampleFormat, negotiate_config};
+use crate::output::{CpalOutput, Output, collect_supported_configs};
 use bangrs_core::{Event, Library, Track, TrackId};
 use crossbeam_channel::Sender;
 use std::fs::File;
 use std::sync::mpsc;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
     Arc,
+    atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
@@ -50,7 +50,10 @@ fn open_track(track: &Track) -> Result<ActiveTrack, String> {
         .format(
             &hint,
             mss,
-            &FormatOptions { enable_gapless: true, ..Default::default() },
+            &FormatOptions {
+                enable_gapless: true,
+                ..Default::default()
+            },
             &MetadataOptions::default(),
         )
         .map_err(|e| e.to_string())?;
@@ -86,9 +89,7 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
         match active.format.next_packet() {
             Ok(p) if p.track_id() == active.track_id => break p,
             Ok(_) => continue,
-            Err(SymphoniaError::IoError(e))
-                if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
+            Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 return DecodeStep::EndOfStream;
             }
             Err(SymphoniaError::ResetRequired) => return DecodeStep::EndOfStream,
@@ -217,9 +218,8 @@ impl AudioEngine for CpalEngine {
                                                     device_rate = output.sample_rate;
                                                 }
                                                 Err(e) => {
-                                                    let _ = tx.send(Event::FatalError(
-                                                        e.to_string(),
-                                                    ));
+                                                    let _ =
+                                                        tx.send(Event::FatalError(e.to_string()));
                                                     return;
                                                 }
                                             }
@@ -232,7 +232,10 @@ impl AudioEngine for CpalEngine {
                                 }
                             }
                             Err(reason) => {
-                                let _ = tx.send(Event::TrackFailed { track_id: id, reason });
+                                let _ = tx.send(Event::TrackFailed {
+                                    track_id: id,
+                                    reason,
+                                });
                                 active = None;
                             }
                         },
@@ -304,8 +307,7 @@ impl AudioEngine for CpalEngine {
                 }
 
                 if let Some(at) = active.as_ref() {
-                    let ms = at.frames_played.saturating_mul(1000)
-                        / at.sample_rate.max(1) as u64;
+                    let ms = at.frames_played.saturating_mul(1000) / at.sample_rate.max(1) as u64;
                     position.store(ms, Ordering::Relaxed);
                     if last_position_emit.elapsed() >= Duration::from_millis(200) {
                         let _ = tx.send(Event::PositionUpdate { ms });
@@ -357,7 +359,9 @@ mod tests {
         let lib = Arc::new(Library::new(vec![]));
 
         let engine = FakeEngine {
-            scripted_events: vec![Event::PlaybackStarted { track_id: TrackId(1) }],
+            scripted_events: vec![Event::PlaybackStarted {
+                track_id: TrackId(1),
+            }],
         };
 
         let h = std::thread::spawn(move || engine.run(lib, cmd_rx, ev_tx, position));
@@ -366,6 +370,8 @@ mod tests {
         h.join().unwrap();
 
         let received: Vec<_> = ev_rx.try_iter().collect();
-        assert!(received.contains(&Event::PlaybackStarted { track_id: TrackId(1) }));
+        assert!(received.contains(&Event::PlaybackStarted {
+            track_id: TrackId(1)
+        }));
     }
 }

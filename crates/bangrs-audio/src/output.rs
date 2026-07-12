@@ -66,7 +66,8 @@ impl CpalOutput {
         }
         let sample_rate = config.sample_rate;
 
-        let ring: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::with_capacity(1 << 16)));
+        let ring: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(1 << 16)));
         let live = Arc::new(AtomicBool::new(false));
         let err_fn = |e| tracing::error!("cpal stream error: {e}");
 
@@ -101,7 +102,7 @@ impl CpalOutput {
             other => {
                 return Err(AudioError::UnsupportedFormat(format!(
                     "sample format {other:?}"
-                )))
+                )));
             }
         }
         .map_err(|e| AudioError::Output(e.to_string()))?;
@@ -109,7 +110,9 @@ impl CpalOutput {
         // The stream runs from here, but `live` is still false: the callback
         // writes silence rather than draining, so the engine can prefill the
         // ring before any real audio is pulled. `start()` flips it.
-        stream.play().map_err(|e| AudioError::Output(e.to_string()))?;
+        stream
+            .play()
+            .map_err(|e| AudioError::Output(e.to_string()))?;
 
         Ok((
             Self {

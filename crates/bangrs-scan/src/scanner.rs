@@ -24,12 +24,7 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag());
     let title = tag
         .and_then(|t| t.title().map(|c| c.to_string()))
-        .unwrap_or_else(|| {
-            utf8_path
-                .file_stem()
-                .unwrap_or("")
-                .to_string()
-        });
+        .unwrap_or_else(|| utf8_path.file_stem().unwrap_or("").to_string());
     let artist = tag.and_then(|t| t.artist().map(|c| c.to_string()));
     let album = tag.and_then(|t| t.album().map(|c| c.to_string()));
     let id = TrackId(counter.fetch_add(1, Ordering::Relaxed));

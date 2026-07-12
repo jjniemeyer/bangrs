@@ -246,7 +246,11 @@ fn scan_error_routes_to_banner() {
     dispatcher.flush();
 
     let banners = side_effects.banners();
-    assert_eq!(banners.len(), 1, "scan error must produce exactly one banner");
+    assert_eq!(
+        banners.len(),
+        1,
+        "scan error must produce exactly one banner"
+    );
     assert!(
         banners[0].starts_with("Library scan failed:"),
         "banner text format wrong: {:?}",

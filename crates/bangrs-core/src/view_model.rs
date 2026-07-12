@@ -9,6 +9,8 @@ pub struct ViewModel {
     pub current_track: Option<TrackId>,
     pub position_ms: u64,
     pub tracks: Vec<TrackRow>,
+    /// `None` = no error. Cleared by PlaybackStarted / PlaybackResumed / TrackEnded
+    /// and by `set_library`; set by TrackFailed / FatalError (latest reason wins).
     pub error_banner: Option<String>,
 }
 
@@ -19,6 +21,7 @@ impl ViewModel {
                 self.is_playing = true;
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
+                self.error_banner = None;
             }
             Event::PlaybackPaused => {
                 self.is_playing = false;
@@ -27,6 +30,7 @@ impl ViewModel {
             Event::PlaybackResumed => {
                 self.is_playing = true;
                 self.is_paused = false;
+                self.error_banner = None;
             }
             Event::PlaybackStopped => {
                 self.is_playing = false;
@@ -36,6 +40,7 @@ impl ViewModel {
             Event::TrackEnded { .. } => {
                 self.is_playing = false;
                 self.current_track = None;
+                self.error_banner = None;
             }
             Event::TrackFailed { reason, .. } => {
                 self.error_banner = Some(reason.clone());
@@ -51,6 +56,7 @@ impl ViewModel {
     }
     pub fn set_library(mut self, lib: Arc<Library>) -> Self {
         self.tracks = lib.iter().map(TrackRow::from).collect();
+        self.error_banner = None;
         self
     }
 }
@@ -87,7 +93,9 @@ mod tests {
 
     #[test]
     fn playback_started_sets_is_playing() {
-        let vm = ViewModel::default().apply(&Event::PlaybackStarted { track_id: TrackId(7) });
+        let vm = ViewModel::default().apply(&Event::PlaybackStarted {
+            track_id: TrackId(7),
+        });
         assert!(vm.is_playing);
         assert!(!vm.is_paused);
         assert_eq!(vm.current_track, Some(TrackId(7)));
@@ -95,8 +103,12 @@ mod tests {
 
     #[test]
     fn playback_paused_clears_is_playing() {
-        let vm = ViewModel { is_playing: true, is_paused: false, ..Default::default() }
-            .apply(&Event::PlaybackPaused);
+        let vm = ViewModel {
+            is_playing: true,
+            is_paused: false,
+            ..Default::default()
+        }
+        .apply(&Event::PlaybackPaused);
         assert!(!vm.is_playing);
         assert!(vm.is_paused);
     }
@@ -130,8 +142,77 @@ mod tests {
 
     #[test]
     fn set_library_populates_tracks() {
-        let lib = Arc::new(Library::new(vec![sample_track(1), sample_track(2), sample_track(3)]));
+        let lib = Arc::new(Library::new(vec![
+            sample_track(1),
+            sample_track(2),
+            sample_track(3),
+        ]));
         let vm = ViewModel::default().set_library(lib);
         assert_eq!(vm.tracks.len(), 3);
+    }
+
+    fn banner_vm() -> ViewModel {
+        ViewModel {
+            error_banner: Some("prev".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn playback_started_clears_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackStarted {
+            track_id: TrackId(1),
+        });
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn playback_resumed_clears_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackResumed);
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn track_ended_clears_banner() {
+        let vm = banner_vm().apply(&Event::TrackEnded {
+            track_id: TrackId(1),
+        });
+        assert_eq!(vm.error_banner, None);
+    }
+
+    #[test]
+    fn playback_paused_does_not_clear_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackPaused);
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn playback_stopped_does_not_clear_banner() {
+        let vm = banner_vm().apply(&Event::PlaybackStopped);
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn position_update_does_not_clear_banner() {
+        // Regression guard for the 200 ms position cadence — a clear here would
+        // erase any banner almost immediately.
+        let vm = banner_vm().apply(&Event::PositionUpdate { ms: 5000 });
+        assert_eq!(vm.error_banner, Some("prev".into()));
+    }
+
+    #[test]
+    fn track_failed_replaces_banner() {
+        let vm = banner_vm().apply(&Event::TrackFailed {
+            track_id: TrackId(1),
+            reason: "new".into(),
+        });
+        assert_eq!(vm.error_banner, Some("new".into()));
+    }
+
+    #[test]
+    fn set_library_clears_banner() {
+        let vm = banner_vm().set_library(Arc::new(Library::new(vec![sample_track(1)])));
+        assert_eq!(vm.error_banner, None);
+        assert_eq!(vm.tracks.len(), 1);
     }
 }

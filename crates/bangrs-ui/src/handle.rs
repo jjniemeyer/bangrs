@@ -1,7 +1,7 @@
 use bangrs_audio::{Command, HandleError};
 use bangrs_core::TrackId;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 #[derive(Clone)]
