@@ -1,5 +1,5 @@
 use bangrs_audio::{Command, HandleError};
-use bangrs_core::TrackId;
+use bangrs_core::{Library, TrackId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -36,6 +36,10 @@ impl PlayerHandle {
     }
     pub fn seek(&self, position: Duration) -> Result<(), HandleError> {
         send(&self.tx, Command::Seek(position))
+    }
+    #[allow(unused_variables)]
+    pub fn set_library(&self, lib: Arc<Library>) -> Result<(), HandleError> {
+        todo!()
     }
     pub fn position(&self) -> Duration {
         Duration::from_millis(self.position.load(Ordering::Relaxed))

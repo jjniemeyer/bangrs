@@ -22,6 +22,7 @@ impl CommandSink for crate::PlayerHandle {
             Command::Resume => self.resume(),
             Command::Stop => self.stop(),
             Command::Seek(d) => self.seek(d),
+            Command::SetLibrary(lib) => self.set_library(lib),
             Command::Shutdown => Err(HandleError::ThreadClosed),
         }
     }

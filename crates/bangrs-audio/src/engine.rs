@@ -6,7 +6,7 @@ use crossbeam_channel::Sender;
 use std::fs::File;
 use std::sync::mpsc;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -177,6 +177,9 @@ impl AudioEngine for CpalEngine {
             };
             match rx.recv_timeout(poll_timeout) {
                 Ok(Command::Shutdown) => break,
+                Ok(Command::SetLibrary(_)) => {
+                    // green implements: rebind `library`
+                }
                 Ok(Command::Play(id)) => {
                     output.clear();
                     position.store(0, Ordering::Relaxed);
@@ -323,6 +326,7 @@ impl AudioEngine for CpalEngine {
 /// Used in tests to drive deterministic event sequences.
 pub struct FakeEngine {
     pub scripted_events: Vec<Event>,
+    pub received: Arc<Mutex<Vec<Command>>>,
 }
 
 impl AudioEngine for FakeEngine {
@@ -362,6 +366,7 @@ mod tests {
             scripted_events: vec![Event::PlaybackStarted {
                 track_id: TrackId(1),
             }],
+            received: Arc::new(Mutex::new(Vec::new())),
         };
 
         let h = std::thread::spawn(move || engine.run(lib, cmd_rx, ev_tx, position));
