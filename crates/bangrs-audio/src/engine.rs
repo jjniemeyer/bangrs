@@ -274,8 +274,10 @@ impl AudioEngine for CpalEngine {
             if let Some(at) = active.as_mut()
                 && !paused
             {
+                // Target is sized by the *device* rate — the ring is drained at
+                // the rate the stream was opened with, not the file's rate.
                 let target_buffered =
-                    (at.sample_rate as usize) * (output.channels as usize) / 4; // ~250 ms
+                    (output.sample_rate as usize) * (output.channels as usize) / 4; // ~250 ms
                 while output.buffered_samples() < target_buffered {
                     match decode_one(at, &mut output) {
                         DecodeStep::Wrote => {}
@@ -293,6 +295,12 @@ impl AudioEngine for CpalEngine {
                             break;
                         }
                     }
+                }
+
+                // Only now is it safe to let the device pull: the ring holds a
+                // real buffer, so the first callback cannot drain it dry.
+                if active.is_some() && !output.is_live() {
+                    output.start();
                 }
 
                 if let Some(at) = active.as_ref() {
