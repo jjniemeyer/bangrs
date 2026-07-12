@@ -1,9 +1,9 @@
-use bangrs_core::ViewModel;
+use bangrs_core::{Library, ViewModel};
 use bangrs_scan::{FilesystemScanner, Scanner};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
-use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
+use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
 use bangrs_ui::{MainWindow, PickState, bind, on_pick_library};
 use slint::ComponentHandle;
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,10 @@ fn main() -> anyhow::Result<()> {
     window.set_tracks(slint::ModelRc::from(bangrs_ui::TrackListModel::new()));
 
     let vm: Arc<Mutex<ViewModel>> = Arc::new(Mutex::new(ViewModel::default()));
-    let link: Arc<Mutex<Option<EngineLink>>> = Arc::new(Mutex::new(None));
+    let link: Arc<Mutex<EngineLink>> = Arc::new(Mutex::new(spawn_engine(
+        Arc::new(Library::new(Vec::new())),
+        Vec::new(),
+    )));
     let handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>> =
         Arc::new(Mutex::new(None));
     let selected_row: Arc<Mutex<i32>> = Arc::new(Mutex::new(-1));
@@ -29,6 +32,7 @@ fn main() -> anyhow::Result<()> {
         link: link.clone(),
         vm: vm.clone(),
         handlers: handlers.clone(),
+        selected_row: selected_row.clone(),
         window_weak: window.as_weak(),
     });
 
@@ -53,34 +57,29 @@ fn main() -> anyhow::Result<()> {
         let link = link.clone();
         let selected_row = selected_row.clone();
         window.on_play_clicked(move || {
-            if let Some(l) = link.lock().unwrap().as_ref() {
-                let row = *selected_row.lock().unwrap();
-                if row >= 0
-                    && let Some(id) = l.track_ids.get(row as usize).copied()
-                {
-                    let _ = l.handle.play(id);
-                    return;
-                }
-                let _ = l.handle.resume();
+            let guard = link.lock().unwrap();
+            let row = *selected_row.lock().unwrap();
+            if row >= 0
+                && let Some(id) = guard.track_ids.get(row as usize).copied()
+            {
+                let _ = guard.handle.play(id);
+                return;
             }
+            let _ = guard.handle.resume();
         });
     }
 
     {
         let link = link.clone();
         window.on_pause_clicked(move || {
-            if let Some(l) = link.lock().unwrap().as_ref() {
-                let _ = l.handle.pause();
-            }
+            let _ = link.lock().unwrap().handle.pause();
         });
     }
 
     {
         let link = link.clone();
         window.on_stop_clicked(move || {
-            if let Some(l) = link.lock().unwrap().as_ref() {
-                let _ = l.handle.stop();
-            }
+            let _ = link.lock().unwrap().handle.stop();
         });
     }
 
@@ -118,7 +117,8 @@ fn main() -> anyhow::Result<()> {
                 };
                 let mut updated = vm.lock().unwrap().clone();
                 let mut saw_event = false;
-                if let Some(l) = link.lock().unwrap().as_ref() {
+                {
+                    let l = link.lock().unwrap();
                     while let Ok(ev) = l.ev_rx.try_recv() {
                         updated = updated.apply(&ev);
                         saw_event = true;
@@ -140,8 +140,6 @@ fn main() -> anyhow::Result<()> {
     bind(&window, &vm.lock().unwrap());
     window.run()?;
 
-    if let Some(old) = link.lock().unwrap().take() {
-        let _ = old.handle.shutdown();
-    }
+    let _ = link.lock().unwrap().handle.clone().shutdown();
     Ok(())
 }

@@ -1,4 +1,5 @@
-use bangrs_core::TrackId;
+use bangrs_core::{Library, TrackId};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -8,5 +9,23 @@ pub enum Command {
     Resume,
     Stop,
     Seek(Duration),
+    SetLibrary(Arc<Library>),
     Shutdown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_library_variant_carries_library_only() {
+        // Shape guard: the variant carries Arc<Library> and nothing else.
+        // Drift toward carrying track_ids must break this construction/match.
+        let lib = Arc::new(Library::new(Vec::new()));
+        let cmd = Command::SetLibrary(lib.clone());
+        match cmd {
+            Command::SetLibrary(l) => assert!(Arc::ptr_eq(&l, &lib)),
+            other => panic!("expected SetLibrary, got {other:?}"),
+        }
+    }
 }

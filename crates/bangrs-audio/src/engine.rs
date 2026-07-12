@@ -6,7 +6,7 @@ use crossbeam_channel::Sender;
 use std::fs::File;
 use std::sync::mpsc;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -151,7 +151,7 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
 impl AudioEngine for CpalEngine {
     fn run(
         self,
-        library: Arc<Library>,
+        mut library: Arc<Library>,
         rx: mpsc::Receiver<Command>,
         tx: Sender<Event>,
         position: Arc<AtomicU64>,
@@ -177,6 +177,10 @@ impl AudioEngine for CpalEngine {
             };
             match rx.recv_timeout(poll_timeout) {
                 Ok(Command::Shutdown) => break,
+                Ok(Command::SetLibrary(lib)) => {
+                    // The active track keeps playing; only the lookup table changes.
+                    library = lib;
+                }
                 Ok(Command::Play(id)) => {
                     output.clear();
                     position.store(0, Ordering::Relaxed);
@@ -323,6 +327,7 @@ impl AudioEngine for CpalEngine {
 /// Used in tests to drive deterministic event sequences.
 pub struct FakeEngine {
     pub scripted_events: Vec<Event>,
+    pub received: Arc<Mutex<Vec<Command>>>,
 }
 
 impl AudioEngine for FakeEngine {
@@ -333,14 +338,15 @@ impl AudioEngine for FakeEngine {
         tx: Sender<Event>,
         _position: Arc<AtomicU64>,
     ) {
-        loop {
-            match rx.recv() {
-                Ok(Command::Shutdown) | Err(_) => break,
-                Ok(_) => {
-                    for ev in self.scripted_events.iter() {
-                        tx.send(ev.clone()).ok();
-                    }
-                }
+        while let Ok(cmd) = rx.recv() {
+            if let Ok(mut log) = self.received.lock() {
+                log.push(cmd.clone());
+            }
+            if matches!(cmd, Command::Shutdown) {
+                break;
+            }
+            for ev in self.scripted_events.iter() {
+                tx.send(ev.clone()).ok();
             }
         }
     }
@@ -362,6 +368,7 @@ mod tests {
             scripted_events: vec![Event::PlaybackStarted {
                 track_id: TrackId(1),
             }],
+            received: Arc::new(Mutex::new(Vec::new())),
         };
 
         let h = std::thread::spawn(move || engine.run(lib, cmd_rx, ev_tx, position));
@@ -373,5 +380,35 @@ mod tests {
         assert!(received.contains(&Event::PlaybackStarted {
             track_id: TrackId(1)
         }));
+    }
+
+    #[test]
+    fn fake_engine_records_set_library() {
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel(32);
+        let (ev_tx, _ev_rx) = crossbeam_channel::bounded(64);
+        let position = Arc::new(AtomicU64::new(0));
+        let received = Arc::new(Mutex::new(Vec::new()));
+
+        let engine = FakeEngine {
+            scripted_events: vec![],
+            received: received.clone(),
+        };
+        let a = Arc::new(Library::new(vec![]));
+        let b = Arc::new(Library::new(vec![]));
+
+        cmd_tx.send(Command::SetLibrary(a.clone())).unwrap();
+        cmd_tx.send(Command::SetLibrary(b.clone())).unwrap();
+        cmd_tx.send(Command::Shutdown).unwrap();
+        engine.run(Arc::new(Library::new(vec![])), cmd_rx, ev_tx, position);
+
+        let log = received.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            3,
+            "expected exactly 3 recorded commands, got {log:?}"
+        );
+        assert_eq!(log[0], Command::SetLibrary(a));
+        assert_eq!(log[1], Command::SetLibrary(b));
+        assert_eq!(log[2], Command::Shutdown);
     }
 }

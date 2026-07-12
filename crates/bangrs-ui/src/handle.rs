@@ -1,5 +1,5 @@
 use bangrs_audio::{Command, HandleError};
-use bangrs_core::TrackId;
+use bangrs_core::{Library, TrackId};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -36,6 +36,9 @@ impl PlayerHandle {
     }
     pub fn seek(&self, position: Duration) -> Result<(), HandleError> {
         send(&self.tx, Command::Seek(position))
+    }
+    pub fn set_library(&self, lib: Arc<Library>) -> Result<(), HandleError> {
+        send(&self.tx, Command::SetLibrary(lib))
     }
     pub fn position(&self) -> Duration {
         Duration::from_millis(self.position.load(Ordering::Relaxed))
@@ -75,6 +78,18 @@ mod tests {
         let pos = Arc::new(AtomicU64::new(12_345));
         let h = PlayerHandle::new(tx, pos);
         assert_eq!(h.position(), Duration::from_millis(12_345));
+    }
+
+    #[test]
+    fn handle_set_library_sends_command() {
+        use bangrs_core::Library;
+        let (h, rx) = fresh_handle();
+        let lib = Arc::new(Library::new(Vec::new()));
+        h.set_library(lib.clone()).unwrap();
+        match rx.try_recv().unwrap() {
+            Command::SetLibrary(l) => assert!(Arc::ptr_eq(&l, &lib)),
+            other => panic!("expected SetLibrary, got {other:?}"),
+        }
     }
 
     #[test]

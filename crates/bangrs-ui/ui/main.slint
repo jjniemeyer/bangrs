@@ -26,7 +26,11 @@ export component MainWindow inherits Window {
             Button { text: "Pick Library"; clicked => { root.pick-library(); } }
             Button {
                 text: "Play";
-                enabled: !root.is-playing;
+                // Selecting a row arms Play (it starts that track, replacing any
+                // current one). With nothing selected it stays inert so a library
+                // swap can't disturb the playing track — except when paused, where
+                // it is the only way to resume.
+                enabled: root.selected-row >= 0 || root.is-paused;
                 clicked => {
                     if (root.selected-row >= 0) {
                         root.track-activated(root.selected-row);
