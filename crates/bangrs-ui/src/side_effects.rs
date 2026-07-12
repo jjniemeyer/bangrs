@@ -91,7 +91,6 @@ impl UiSideEffects for MainSideEffects {
             {
                 m.replace_all(&vm.tracks);
             }
-            w.set_selected_row(-1);
             crate::bind(&w, &vm);
         }
     }
