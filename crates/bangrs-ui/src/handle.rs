@@ -37,9 +37,8 @@ impl PlayerHandle {
     pub fn seek(&self, position: Duration) -> Result<(), HandleError> {
         send(&self.tx, Command::Seek(position))
     }
-    #[allow(unused_variables)]
     pub fn set_library(&self, lib: Arc<Library>) -> Result<(), HandleError> {
-        todo!()
+        send(&self.tx, Command::SetLibrary(lib))
     }
     pub fn position(&self) -> Duration {
         Duration::from_millis(self.position.load(Ordering::Relaxed))
