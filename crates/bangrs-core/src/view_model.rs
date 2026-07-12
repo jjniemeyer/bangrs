@@ -93,7 +93,9 @@ mod tests {
 
     #[test]
     fn playback_started_sets_is_playing() {
-        let vm = ViewModel::default().apply(&Event::PlaybackStarted { track_id: TrackId(7) });
+        let vm = ViewModel::default().apply(&Event::PlaybackStarted {
+            track_id: TrackId(7),
+        });
         assert!(vm.is_playing);
         assert!(!vm.is_paused);
         assert_eq!(vm.current_track, Some(TrackId(7)));
@@ -101,8 +103,12 @@ mod tests {
 
     #[test]
     fn playback_paused_clears_is_playing() {
-        let vm = ViewModel { is_playing: true, is_paused: false, ..Default::default() }
-            .apply(&Event::PlaybackPaused);
+        let vm = ViewModel {
+            is_playing: true,
+            is_paused: false,
+            ..Default::default()
+        }
+        .apply(&Event::PlaybackPaused);
         assert!(!vm.is_playing);
         assert!(vm.is_paused);
     }
@@ -136,18 +142,27 @@ mod tests {
 
     #[test]
     fn set_library_populates_tracks() {
-        let lib = Arc::new(Library::new(vec![sample_track(1), sample_track(2), sample_track(3)]));
+        let lib = Arc::new(Library::new(vec![
+            sample_track(1),
+            sample_track(2),
+            sample_track(3),
+        ]));
         let vm = ViewModel::default().set_library(lib);
         assert_eq!(vm.tracks.len(), 3);
     }
 
     fn banner_vm() -> ViewModel {
-        ViewModel { error_banner: Some("prev".into()), ..Default::default() }
+        ViewModel {
+            error_banner: Some("prev".into()),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn playback_started_clears_banner() {
-        let vm = banner_vm().apply(&Event::PlaybackStarted { track_id: TrackId(1) });
+        let vm = banner_vm().apply(&Event::PlaybackStarted {
+            track_id: TrackId(1),
+        });
         assert_eq!(vm.error_banner, None);
     }
 
@@ -159,7 +174,9 @@ mod tests {
 
     #[test]
     fn track_ended_clears_banner() {
-        let vm = banner_vm().apply(&Event::TrackEnded { track_id: TrackId(1) });
+        let vm = banner_vm().apply(&Event::TrackEnded {
+            track_id: TrackId(1),
+        });
         assert_eq!(vm.error_banner, None);
     }
 
@@ -185,8 +202,10 @@ mod tests {
 
     #[test]
     fn track_failed_replaces_banner() {
-        let vm = banner_vm()
-            .apply(&Event::TrackFailed { track_id: TrackId(1), reason: "new".into() });
+        let vm = banner_vm().apply(&Event::TrackFailed {
+            track_id: TrackId(1),
+            reason: "new".into(),
+        });
         assert_eq!(vm.error_banner, Some("new".into()));
     }
 

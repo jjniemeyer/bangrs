@@ -49,11 +49,7 @@ pub struct Library {
 
 impl Library {
     pub fn new(tracks: Vec<Track>) -> Self {
-        let by_id = tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.id, i))
-            .collect();
+        let by_id = tracks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
         Self { tracks, by_id }
     }
     pub fn get(&self, id: TrackId) -> Option<&Track> {

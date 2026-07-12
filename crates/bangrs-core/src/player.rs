@@ -6,9 +6,17 @@ use std::time::Duration;
 pub enum Player {
     #[default]
     Stopped,
-    Loaded { track: Track },
-    Playing { track: Track, position: Duration },
-    Paused { track: Track, position: Duration },
+    Loaded {
+        track: Track,
+    },
+    Playing {
+        track: Track,
+        position: Duration,
+    },
+    Paused {
+        track: Track,
+        position: Duration,
+    },
 }
 
 impl Player {
@@ -28,20 +36,32 @@ impl Player {
     pub fn load(self, track: Track) -> Result<Self, CoreError> {
         match self {
             Player::Stopped => Ok(Player::Loaded { track }),
-            other => Err(CoreError::InvalidTransition { from: other.name(), to: "Loaded" }),
+            other => Err(CoreError::InvalidTransition {
+                from: other.name(),
+                to: "Loaded",
+            }),
         }
     }
     pub fn play(self) -> Result<Self, CoreError> {
         match self {
-            Player::Loaded { track } => Ok(Player::Playing { track, position: Duration::ZERO }),
+            Player::Loaded { track } => Ok(Player::Playing {
+                track,
+                position: Duration::ZERO,
+            }),
             Player::Paused { track, position } => Ok(Player::Playing { track, position }),
-            other => Err(CoreError::InvalidTransition { from: other.name(), to: "Playing" }),
+            other => Err(CoreError::InvalidTransition {
+                from: other.name(),
+                to: "Playing",
+            }),
         }
     }
     pub fn pause(self) -> Result<Self, CoreError> {
         match self {
             Player::Playing { track, position } => Ok(Player::Paused { track, position }),
-            other => Err(CoreError::InvalidTransition { from: other.name(), to: "Paused" }),
+            other => Err(CoreError::InvalidTransition {
+                from: other.name(),
+                to: "Paused",
+            }),
         }
     }
     pub fn stop(self) -> Self {
@@ -49,10 +69,14 @@ impl Player {
     }
     pub fn advance(self, delta: Duration) -> Result<Self, CoreError> {
         match self {
-            Player::Playing { track, position } => {
-                Ok(Player::Playing { track, position: position + delta })
-            }
-            other => Err(CoreError::InvalidTransition { from: other.name(), to: "Playing" }),
+            Player::Playing { track, position } => Ok(Player::Playing {
+                track,
+                position: position + delta,
+            }),
+            other => Err(CoreError::InvalidTransition {
+                from: other.name(),
+                to: "Playing",
+            }),
         }
     }
 }
@@ -92,7 +116,10 @@ mod tests {
     fn stopped_cannot_play() {
         assert_eq!(
             Player::Stopped.play(),
-            Err(CoreError::InvalidTransition { from: "Stopped", to: "Playing" })
+            Err(CoreError::InvalidTransition {
+                from: "Stopped",
+                to: "Playing"
+            })
         );
     }
 
@@ -100,23 +127,51 @@ mod tests {
     fn loaded_plays_from_position_zero() {
         let t = sample_track();
         let p = Player::Loaded { track: t.clone() }.play().unwrap();
-        assert_eq!(p, Player::Playing { track: t, position: Duration::ZERO });
+        assert_eq!(
+            p,
+            Player::Playing {
+                track: t,
+                position: Duration::ZERO
+            }
+        );
     }
 
     #[test]
     fn paused_resumes_at_saved_position() {
         let t = sample_track();
         let pos = Duration::from_secs(3);
-        let p = Player::Paused { track: t.clone(), position: pos }.play().unwrap();
-        assert_eq!(p, Player::Playing { track: t, position: pos });
+        let p = Player::Paused {
+            track: t.clone(),
+            position: pos,
+        }
+        .play()
+        .unwrap();
+        assert_eq!(
+            p,
+            Player::Playing {
+                track: t,
+                position: pos
+            }
+        );
     }
 
     #[test]
     fn playing_pauses_preserving_position() {
         let t = sample_track();
         let pos = Duration::from_secs(2);
-        let p = Player::Playing { track: t.clone(), position: pos }.pause().unwrap();
-        assert_eq!(p, Player::Paused { track: t, position: pos });
+        let p = Player::Playing {
+            track: t.clone(),
+            position: pos,
+        }
+        .pause()
+        .unwrap();
+        assert_eq!(
+            p,
+            Player::Paused {
+                track: t,
+                position: pos
+            }
+        );
     }
 
     #[test]
@@ -125,11 +180,19 @@ mod tests {
         assert_eq!(Player::Stopped.stop(), Player::Stopped);
         assert_eq!(Player::Loaded { track: t.clone() }.stop(), Player::Stopped);
         assert_eq!(
-            Player::Playing { track: t.clone(), position: Duration::ZERO }.stop(),
+            Player::Playing {
+                track: t.clone(),
+                position: Duration::ZERO
+            }
+            .stop(),
             Player::Stopped
         );
         assert_eq!(
-            Player::Paused { track: t, position: Duration::ZERO }.stop(),
+            Player::Paused {
+                track: t,
+                position: Duration::ZERO
+            }
+            .stop(),
             Player::Stopped
         );
     }
@@ -137,17 +200,29 @@ mod tests {
     #[test]
     fn advance_on_playing_moves_position() {
         let t = sample_track();
-        let p = Player::Playing { track: t.clone(), position: Duration::from_secs(1) }
-            .advance(Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(p, Player::Playing { track: t, position: Duration::from_secs(3) });
+        let p = Player::Playing {
+            track: t.clone(),
+            position: Duration::from_secs(1),
+        }
+        .advance(Duration::from_secs(2))
+        .unwrap();
+        assert_eq!(
+            p,
+            Player::Playing {
+                track: t,
+                position: Duration::from_secs(3)
+            }
+        );
     }
 
     #[test]
     fn advance_on_stopped_is_invalid() {
         assert_eq!(
             Player::Stopped.advance(Duration::from_secs(1)),
-            Err(CoreError::InvalidTransition { from: "Stopped", to: "Playing" })
+            Err(CoreError::InvalidTransition {
+                from: "Stopped",
+                to: "Playing"
+            })
         );
     }
 }
