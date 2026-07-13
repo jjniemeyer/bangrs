@@ -9,7 +9,7 @@ fn fixtures_dir() -> PathBuf {
 
 #[test]
 fn scans_all_fixture_files() {
-    let scanner = FilesystemScanner;
+    let scanner = FilesystemScanner::default();
     let results: Vec<_> = scanner.scan(&fixtures_dir()).collect();
     // 5 fixtures: silence-1s.wav, sine-440-1s.mp3, sine-880-1s.flac, tagless.wav, corrupt-tags.mp3
     let ok_count = results.iter().filter(|r| r.is_ok()).count();
@@ -27,7 +27,7 @@ fn scans_all_fixture_files() {
 
 #[test]
 fn scan_returns_err_for_corrupt_tags() {
-    let scanner = FilesystemScanner;
+    let scanner = FilesystemScanner::default();
     let results: Vec<_> = scanner.scan(&fixtures_dir()).collect();
     assert!(
         results.iter().any(|r| r.is_err()),

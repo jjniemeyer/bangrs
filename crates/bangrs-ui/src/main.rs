@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
     let selected_row: Arc<Mutex<i32>> = Arc::new(Mutex::new(-1));
 
     let picker: Arc<dyn FolderPicker> = Arc::new(RfdPicker);
-    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FilesystemScanner);
+    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FilesystemScanner::new());
     let dispatcher: Arc<dyn Dispatcher> = Arc::new(SlintDispatcher);
     let pick_state = Arc::new(PickState::new());
     let side_effects: Arc<dyn UiSideEffects> = Arc::new(MainSideEffects {
