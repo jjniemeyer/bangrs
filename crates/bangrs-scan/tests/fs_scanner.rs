@@ -34,3 +34,51 @@ fn scan_returns_err_for_corrupt_tags() {
         "corrupt-tags.mp3 must surface an Err"
     );
 }
+
+#[test]
+fn consecutive_scans_do_not_collide() {
+    let scanner = FilesystemScanner::new();
+    let first: Vec<_> = scanner
+        .scan(&fixtures_dir())
+        .flatten()
+        .map(|t| t.id)
+        .collect();
+    let second: Vec<_> = scanner
+        .scan(&fixtures_dir())
+        .flatten()
+        .map(|t| t.id)
+        .collect();
+    let combined: std::collections::HashSet<_> =
+        first.iter().chain(second.iter()).copied().collect();
+    assert_eq!(
+        combined.len(),
+        first.len() + second.len(),
+        "TrackIds collided across scans"
+    );
+}
+
+#[test]
+fn single_scan_assigns_unique_ids() {
+    let scanner = FilesystemScanner::default();
+    let ids: Vec<_> = scanner
+        .scan(&fixtures_dir())
+        .flatten()
+        .map(|t| t.id)
+        .collect();
+    let set: std::collections::HashSet<_> = ids.iter().copied().collect();
+    assert_eq!(set.len(), ids.len());
+}
+
+#[test]
+fn default_constructor_starts_at_zero() {
+    let scanner = FilesystemScanner::default();
+    let ids: Vec<_> = scanner
+        .scan(&fixtures_dir())
+        .flatten()
+        .map(|t| t.id)
+        .collect();
+    assert!(
+        ids.contains(&bangrs_core::TrackId(0)),
+        "fresh scanner must allocate from 0"
+    );
+}
