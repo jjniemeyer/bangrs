@@ -11,7 +11,14 @@ pub trait Scanner: Send + Sync {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a>;
 }
 
+#[derive(Default)]
 pub struct FilesystemScanner;
+
+impl FilesystemScanner {
+    pub fn new() -> Self {
+        Self
+    }
+}
 
 fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
     let utf8_path = Utf8PathBuf::from_path_buf(path.to_path_buf())
