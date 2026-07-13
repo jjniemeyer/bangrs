@@ -11,12 +11,27 @@ pub trait Scanner: Send + Sync {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a>;
 }
 
-#[derive(Default)]
-pub struct FilesystemScanner;
+/// Scans a directory tree for audio files.
+///
+/// TrackIds are allocated from a counter owned by this scanner instance:
+/// they are unique and monotonically increasing across *all* `scan` calls
+/// on the same instance (including concurrent ones — allocation is atomic).
+/// A new `FilesystemScanner` starts a fresh ID namespace at 0.
+pub struct FilesystemScanner {
+    counter: AtomicU64,
+}
+
+impl Default for FilesystemScanner {
+    fn default() -> Self {
+        Self {
+            counter: AtomicU64::new(0),
+        }
+    }
+}
 
 impl FilesystemScanner {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -50,7 +65,7 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
 
 impl Scanner for FilesystemScanner {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
-        let counter = AtomicU64::new(0);
+        let counter = &self.counter;
         let iter = walkdir::WalkDir::new(root)
             .into_iter()
             .filter_map(|entry_res| match entry_res {
