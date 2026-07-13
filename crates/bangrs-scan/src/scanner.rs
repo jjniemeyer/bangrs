@@ -81,7 +81,7 @@ impl Scanner for FilesystemScanner {
                     .to_ascii_lowercase();
                 matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg")
             })
-            .map(move |entry| probe(entry.path(), &counter));
+            .map(move |entry| probe(entry.path(), counter));
         Box::new(iter)
     }
 }
