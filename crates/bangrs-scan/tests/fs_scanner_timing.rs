@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn scan_under_5s_for_fixtures() {
-    let scanner = FilesystemScanner;
+    let scanner = FilesystemScanner::default();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures");
