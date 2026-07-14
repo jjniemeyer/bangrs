@@ -1,3 +1,5 @@
+//! Transport-state model: see `CpalEngine::run`.
+
 pub mod command;
 pub mod engine;
 pub mod error;
