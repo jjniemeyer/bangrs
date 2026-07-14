@@ -149,6 +149,17 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
 }
 
 impl AudioEngine for CpalEngine {
+    /// Runs the engine loop. Transport state is canonically the pair
+    /// (`active: Option<ActiveTrack>`, `paused: bool`) local to this loop:
+    ///   Stopped  = active.is_none()
+    ///   Playing  = active.is_some() && !paused
+    ///   Paused   = active.is_some() && paused
+    /// There is deliberately no "Loaded" state — `Command::Play` loads and
+    /// starts atomically. The UI-facing summary of this state is
+    /// `ViewModel::{is_playing, is_paused}`, derived from emitted `Event`s.
+    /// (A `Player` enum in bangrs-core once mirrored this; it was deleted as
+    /// unused duplication — see git history if a richer core-level state
+    /// machine is ever needed.)
     fn run(
         self,
         mut library: Arc<Library>,

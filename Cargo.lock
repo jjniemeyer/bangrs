@@ -578,7 +578,6 @@ name = "bangrs-core"
 version = "0.1.0"
 dependencies = [
  "camino",
- "thiserror 2.0.18",
 ]
 
 [[package]]
