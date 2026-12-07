@@ -8,6 +8,7 @@ license.workspace = true
 bangrs-core = { path = "../bangrs-core" }
 thiserror = { workspace = true }
 cpal = { workspace = true }
+rtrb = { workspace = true }
 symphonia = { workspace = true }
 crossbeam-channel = { workspace = true }
 tracing = { workspace = true }
