@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
@@ -48,6 +48,10 @@ pub struct CpalOutput {
     /// half can reclaim slots, and the consumer lives in the callback — so a
     /// producer-side `clear()` cannot drain the ring itself.
     discard: Arc<AtomicBool>,
+    /// Incremented once per callback that could not be filled entirely from the
+    /// ring — a starvation *window*, not a sample count. At ~5 ms quanta one
+    /// ~100 ms starvation logs ~20 callbacks.
+    short_reads: Arc<AtomicU64>,
 }
 
 impl CpalOutput {
@@ -85,35 +89,55 @@ impl CpalOutput {
         let (producer, mut consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
         let live = Arc::new(AtomicBool::new(false));
         let discard = Arc::new(AtomicBool::new(false));
+        let short_reads = Arc::new(AtomicU64::new(0));
         let err_fn = |e| tracing::error!("cpal stream error: {e}");
 
         let stream = match sample_format {
             SampleFormat::F32 => {
-                let (live, discard) = (live.clone(), discard.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| drain_into(&mut consumer, &live, &discard, data),
+                    move |data: &mut [f32], _| {
+                        drain_into(&mut consumer, &live, &discard, &short_reads, data)
+                    },
                     err_fn,
                     None,
                 )
             }
             SampleFormat::I16 => {
-                let (live, discard) = (live.clone(), discard.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
                     move |data: &mut [i16], _| {
-                        drain_into_convert(&mut consumer, &live, &discard, data, f32_to_i16)
+                        drain_into_convert(
+                            &mut consumer,
+                            &live,
+                            &discard,
+                            &short_reads,
+                            data,
+                            f32_to_i16,
+                        )
                     },
                     err_fn,
                     None,
                 )
             }
             SampleFormat::U16 => {
-                let (live, discard) = (live.clone(), discard.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
                     move |data: &mut [u16], _| {
-                        drain_into_convert(&mut consumer, &live, &discard, data, f32_to_u16)
+                        drain_into_convert(
+                            &mut consumer,
+                            &live,
+                            &discard,
+                            &short_reads,
+                            data,
+                            f32_to_u16,
+                        )
                     },
                     err_fn,
                     None,
@@ -143,9 +167,17 @@ impl CpalOutput {
                 channels,
                 live,
                 discard,
+                short_reads,
             },
             stream,
         ))
+    }
+
+    /// Count of callbacks that could not be filled entirely from the ring.
+    /// Deliberately not wired to any `Event` yet — UI starvation policy is a
+    /// later slice.
+    pub fn short_reads(&self) -> u64 {
+        self.short_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -196,6 +228,7 @@ fn drain_into(
     consumer: &mut Consumer<f32>,
     live: &AtomicBool,
     discard: &AtomicBool,
+    short_reads: &AtomicU64,
     out: &mut [f32],
 ) {
     service_discard(consumer, discard);
@@ -204,14 +237,18 @@ fn drain_into(
         return;
     }
     let (_filled, remainder) = consumer.pop_partial_slice(out);
-    // Starved: fewer samples available than the device asked for.
-    remainder.fill(0.0);
+    if !remainder.is_empty() {
+        // Starved: fewer samples available than the device asked for.
+        remainder.fill(0.0);
+        short_reads.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn drain_into_convert<T: Copy>(
     consumer: &mut Consumer<f32>,
     live: &AtomicBool,
     discard: &AtomicBool,
+    short_reads: &AtomicU64,
     out: &mut [T],
     conv: fn(f32) -> T,
 ) {
@@ -224,6 +261,7 @@ fn drain_into_convert<T: Copy>(
     // path never allocates.
     let mut scratch = [0.0f32; 4096];
     let mut written = 0;
+    let mut starved = false;
     while written < out.len() {
         let want = (out.len() - written).min(scratch.len());
         let (filled, remainder) = consumer.pop_partial_slice(&mut scratch[..want]);
@@ -233,6 +271,7 @@ fn drain_into_convert<T: Copy>(
         }
         written += n;
         if !remainder.is_empty() {
+            starved = true;
             // DELIBERATE: the ring is dry; further passes would also come up
             // short. Do NOT make this `continue`.
             break;
@@ -240,6 +279,9 @@ fn drain_into_convert<T: Copy>(
     }
     if written < out.len() {
         out[written..].fill(conv(0.0));
+    }
+    if starved {
+        short_reads.fetch_add(1, Ordering::Relaxed);
     }
 }
 
