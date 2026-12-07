@@ -1,8 +1,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
@@ -25,8 +25,18 @@ pub trait Output: Send {
     fn is_live(&self) -> bool;
 }
 
+/// Ring capacity in samples. Sized so the engine's refill target
+/// (`device_rate * channels / 4`, i.e. ~250 ms) always fits with headroom:
+/// at 192 kHz stereo the target is 96 000 samples, so 1 << 17 = 131 072
+/// leaves ~36 % slack. Fixed at construction — an SPSC ring never reallocates,
+/// which is precisely the 192 kHz realloc-under-the-lock bug this replaces.
+/// Must stay strictly greater than the refill target.
+const RING_CAPACITY: usize = 1 << 17;
+
 pub struct CpalOutput {
-    ring: Arc<Mutex<VecDeque<f32>>>,
+    /// Engine-thread half of the SPSC ring. The consumer half lives inside the
+    /// device callback closure; there is no shared cell and therefore no lock.
+    producer: Producer<f32>,
     pub sample_rate: u32,
     pub channels: u16,
     /// Shared with the device callback. While false the callback writes silence
@@ -34,6 +44,14 @@ pub struct CpalOutput {
     /// `cpal::Stream` is `!Send`, so liveness is signalled by this flag rather
     /// than by holding the stream here (`Output` must stay `Send`).
     live: Arc<AtomicBool>,
+    /// Set by `clear()`, serviced by the next device callback. Only the consumer
+    /// half can reclaim slots, and the consumer lives in the callback — so a
+    /// producer-side `clear()` cannot drain the ring itself.
+    discard: Arc<AtomicBool>,
+    /// Incremented once per callback that could not be filled entirely from the
+    /// ring — a starvation *window*, not a sample count. At ~5 ms quanta one
+    /// ~100 ms starvation logs ~20 callbacks.
+    short_reads: Arc<AtomicU64>,
 }
 
 impl CpalOutput {
@@ -66,35 +84,61 @@ impl CpalOutput {
         }
         let sample_rate = config.sample_rate;
 
-        let ring: Arc<Mutex<VecDeque<f32>>> =
-            Arc::new(Mutex::new(VecDeque::with_capacity(1 << 16)));
+        // `Consumer` is not `Clone`: split once here and move it into whichever
+        // match arm is taken.
+        let (producer, mut consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
         let live = Arc::new(AtomicBool::new(false));
+        let discard = Arc::new(AtomicBool::new(false));
+        let short_reads = Arc::new(AtomicU64::new(0));
         let err_fn = |e| tracing::error!("cpal stream error: {e}");
 
         let stream = match sample_format {
             SampleFormat::F32 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| drain_into(&ring, &live, data),
+                    move |data: &mut [f32], _| {
+                        drain_into(&mut consumer, &live, &discard, &short_reads, data)
+                    },
                     err_fn,
                     None,
                 )
             }
             SampleFormat::I16 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [i16], _| drain_into_convert(&ring, &live, data, f32_to_i16),
+                    move |data: &mut [i16], _| {
+                        drain_into_convert(
+                            &mut consumer,
+                            &live,
+                            &discard,
+                            &short_reads,
+                            data,
+                            f32_to_i16,
+                        )
+                    },
                     err_fn,
                     None,
                 )
             }
             SampleFormat::U16 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard, short_reads) =
+                    (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [u16], _| drain_into_convert(&ring, &live, data, f32_to_u16),
+                    move |data: &mut [u16], _| {
+                        drain_into_convert(
+                            &mut consumer,
+                            &live,
+                            &discard,
+                            &short_reads,
+                            data,
+                            f32_to_u16,
+                        )
+                    },
                     err_fn,
                     None,
                 )
@@ -110,19 +154,30 @@ impl CpalOutput {
         // The stream runs from here, but `live` is still false: the callback
         // writes silence rather than draining, so the engine can prefill the
         // ring before any real audio is pulled. `start()` flips it.
+        // Do NOT defer `play()` to `start()`: `clear()` relies on callbacks
+        // firing while not live to service the `discard` flag.
         stream
             .play()
             .map_err(|e| AudioError::Output(e.to_string()))?;
 
         Ok((
             Self {
-                ring,
+                producer,
                 sample_rate,
                 channels,
                 live,
+                discard,
+                short_reads,
             },
             stream,
         ))
+    }
+
+    /// Count of callbacks that could not be filled entirely from the ring.
+    /// Deliberately not wired to any `Event` yet — UI starvation policy is a
+    /// later slice.
+    pub fn short_reads(&self) -> u64 {
+        self.short_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -154,30 +209,79 @@ pub fn collect_supported_configs() -> Result<Vec<ConfigRange>, AudioError> {
     Ok(collected)
 }
 
-fn drain_into(ring: &Arc<Mutex<VecDeque<f32>>>, live: &Arc<AtomicBool>, out: &mut [f32]) {
+/// Reclaim every occupied slot without delivering it. Bounded by
+/// `RING_CAPACITY`; happens only on Play/Stop, never in steady state.
+fn service_discard(consumer: &mut Consumer<f32>, discard: &AtomicBool) {
+    if discard.swap(false, Ordering::AcqRel) {
+        let n = consumer.slots();
+        if n > 0
+            && let Ok(chunk) = consumer.read_chunk(n)
+        {
+            chunk.commit_all();
+        }
+    }
+}
+
+// Discard must be serviced BEFORE the liveness check: `clear()` sets
+// `live = false`, so an early return would skip reclamation entirely.
+fn drain_into(
+    consumer: &mut Consumer<f32>,
+    live: &AtomicBool,
+    discard: &AtomicBool,
+    short_reads: &AtomicU64,
+    out: &mut [f32],
+) {
+    service_discard(consumer, discard);
     if !live.load(Ordering::Acquire) {
         out.fill(0.0);
         return;
     }
-    let mut guard = ring.lock().expect("ring poisoned");
-    for slot in out.iter_mut() {
-        *slot = guard.pop_front().unwrap_or(0.0);
+    let (_filled, remainder) = consumer.pop_partial_slice(out);
+    if !remainder.is_empty() {
+        // Starved: fewer samples available than the device asked for.
+        remainder.fill(0.0);
+        short_reads.fetch_add(1, Ordering::Relaxed);
     }
 }
 
 fn drain_into_convert<T: Copy>(
-    ring: &Arc<Mutex<VecDeque<f32>>>,
-    live: &Arc<AtomicBool>,
+    consumer: &mut Consumer<f32>,
+    live: &AtomicBool,
+    discard: &AtomicBool,
+    short_reads: &AtomicU64,
     out: &mut [T],
     conv: fn(f32) -> T,
 ) {
+    service_discard(consumer, discard);
     if !live.load(Ordering::Acquire) {
         out.fill(conv(0.0));
         return;
     }
-    let mut guard = ring.lock().expect("ring poisoned");
-    for slot in out.iter_mut() {
-        *slot = conv(guard.pop_front().unwrap_or(0.0));
+    // The ring holds f32; pop through a fixed stack scratch so the realtime
+    // path never allocates.
+    let mut scratch = [0.0f32; 4096];
+    let mut written = 0;
+    let mut starved = false;
+    while written < out.len() {
+        let want = (out.len() - written).min(scratch.len());
+        let (filled, remainder) = consumer.pop_partial_slice(&mut scratch[..want]);
+        let n = filled.len();
+        for (dst, &src) in out[written..written + n].iter_mut().zip(filled.iter()) {
+            *dst = conv(src);
+        }
+        written += n;
+        if !remainder.is_empty() {
+            starved = true;
+            // DELIBERATE: the ring is dry; further passes would also come up
+            // short. Do NOT make this `continue`.
+            break;
+        }
+    }
+    if written < out.len() {
+        out[written..].fill(conv(0.0));
+    }
+    if starved {
+        short_reads.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -191,18 +295,33 @@ fn f32_to_u16(s: f32) -> u16 {
 
 impl Output for CpalOutput {
     fn write(&mut self, samples: &[f32]) {
-        let mut guard = self.ring.lock().expect("ring poisoned");
-        guard.extend(samples.iter().copied());
+        // Bulk copy; no lock, no realloc.
+        let (_written, remainder) = self.producer.push_partial_slice(samples);
+        debug_assert!(
+            remainder.is_empty(),
+            "ring overflow ({} samples dropped). Either RING_CAPACITY ({RING_CAPACITY}) \
+             is below the refill target, or a `discard` was set and the device callback \
+             has not run since — check whether the stream is still pumping before \
+             adjusting capacity.",
+            remainder.len()
+        );
     }
 
     fn buffered_samples(&self) -> usize {
-        self.ring.lock().expect("ring poisoned").len()
+        // Producer-side view: capacity minus free slots. Must stay cheap — it is
+        // in the refill loop's `while` condition. May briefly over-report after
+        // `clear()` until the callback services `discard`; that can only cause
+        // an under-fill on one refill iteration, and `start()` is not called
+        // until the target is actually reached.
+        RING_CAPACITY - self.producer.slots()
     }
 
     fn clear(&mut self) {
-        // Go quiet first, so the callback cannot observe the emptied ring.
+        // Go quiet first, so the callback cannot observe a half-emptied ring.
         self.live.store(false, Ordering::Release);
-        self.ring.lock().expect("ring poisoned").clear();
+        // Ask the consumer (the only half that can reclaim slots) to discard
+        // everything on its next callback.
+        self.discard.store(true, Ordering::Release);
     }
 
     fn start(&mut self) {
@@ -259,5 +378,170 @@ mod tests {
         assert_eq!(out.buffers.len(), 2);
         assert_eq!(out.buffers[0], vec![0.1, 0.2, 0.3]);
         assert_eq!(out.buffers[1], vec![0.4]);
+    }
+
+    struct Rig {
+        producer: Producer<f32>,
+        consumer: Consumer<f32>,
+        live: AtomicBool,
+        discard: AtomicBool,
+        short_reads: AtomicU64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
+            Self {
+                producer,
+                consumer,
+                live: AtomicBool::new(true),
+                discard: AtomicBool::new(false),
+                short_reads: AtomicU64::new(0),
+            }
+        }
+
+        fn push(&mut self, samples: &[f32]) {
+            let (_, rest) = self.producer.push_partial_slice(samples);
+            assert!(rest.is_empty());
+        }
+
+        fn drain(&mut self, out: &mut [f32]) {
+            drain_into(
+                &mut self.consumer,
+                &self.live,
+                &self.discard,
+                &self.short_reads,
+                out,
+            );
+        }
+
+        fn short_reads(&self) -> u64 {
+            self.short_reads.load(Ordering::Relaxed)
+        }
+
+        fn occupied(&self) -> usize {
+            RING_CAPACITY - self.producer.slots()
+        }
+    }
+
+    fn ramp(n: usize) -> Vec<f32> {
+        (1..=n).map(|i| i as f32 / 1000.0).collect()
+    }
+
+    #[test]
+    fn drain_into_fills_from_ring() {
+        let mut rig = Rig::new();
+        let data = ramp(8);
+        rig.push(&data);
+        let mut out = [0.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, data[..4]);
+        assert_eq!(rig.short_reads(), 0);
+    }
+
+    #[test]
+    fn drain_into_zero_fills_and_counts_short_read() {
+        let mut rig = Rig::new();
+        let data = ramp(2);
+        rig.push(&data);
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [data[0], data[1], 0.0, 0.0]);
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    #[test]
+    fn drain_into_counts_one_per_starved_callback_not_per_sample() {
+        let mut rig = Rig::new();
+        let mut out = [9.0f32; 100];
+        rig.drain(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    #[test]
+    fn drain_into_writes_silence_when_not_live() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(10));
+        rig.live.store(false, Ordering::Release);
+        let before = rig.consumer.slots();
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(rig.consumer.slots(), before, "nothing may be drained");
+        assert_eq!(rig.short_reads(), 0);
+    }
+
+    // Paired with the test above: same `live = false`, differs only in
+    // `discard`. The 4-sample `out` against 100 buffered samples is what makes
+    // this meaningful — an ordinary drain frees at most 4. Do not enlarge it.
+    #[test]
+    fn discard_reclaims_all_occupied_slots_without_delivering() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(100));
+        rig.live.store(false, Ordering::Release);
+        rig.discard.store(true, Ordering::Release);
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(rig.consumer.slots(), 0);
+        assert_eq!(rig.occupied(), 0);
+    }
+
+    #[test]
+    fn discard_is_cleared_after_one_callback() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(10));
+        rig.live.store(false, Ordering::Release);
+        rig.discard.store(true, Ordering::Release);
+        let mut out = [0.0f32; 4];
+        rig.drain(&mut out);
+        rig.drain(&mut out);
+        assert!(!rig.discard.load(Ordering::Acquire));
+
+        let second = [0.5f32, 0.25, -0.25, -0.5];
+        rig.push(&second);
+        rig.drain(&mut out); // still not live: must not discard again
+        assert_eq!(rig.occupied(), 4);
+        rig.live.store(true, Ordering::Release);
+        rig.drain(&mut out);
+        assert_eq!(out, second);
+    }
+
+    #[test]
+    fn drain_into_convert_matches_f32_path() {
+        let mut rig = Rig::new();
+        rig.push(&[1.0, -1.0]);
+        let mut out = [7i16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_i16,
+        );
+        assert_eq!(out, [i16::MAX, -i16::MAX, 0, 0]);
+        assert_eq!(rig.short_reads(), 1);
+
+        rig.push(&[0.5; 4]);
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_i16,
+        );
+        assert_eq!(out, [f32_to_i16(0.5); 4]);
+        assert_eq!(rig.short_reads(), 1, "a full read must not count");
+    }
+
+    #[test]
+    fn buffered_samples_tracks_pushes() {
+        let mut rig = Rig::new();
+        rig.push(&[0.1; 3]);
+        rig.push(&[0.2; 2]);
+        assert_eq!(rig.occupied(), 5);
     }
 }
