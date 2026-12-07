@@ -1,8 +1,8 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
-use std::collections::VecDeque;
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
@@ -25,8 +25,18 @@ pub trait Output: Send {
     fn is_live(&self) -> bool;
 }
 
+/// Ring capacity in samples. Sized so the engine's refill target
+/// (`device_rate * channels / 4`, i.e. ~250 ms) always fits with headroom:
+/// at 192 kHz stereo the target is 96 000 samples, so 1 << 17 = 131 072
+/// leaves ~36 % slack. Fixed at construction — an SPSC ring never reallocates,
+/// which is precisely the 192 kHz realloc-under-the-lock bug this replaces.
+/// Must stay strictly greater than the refill target.
+const RING_CAPACITY: usize = 1 << 17;
+
 pub struct CpalOutput {
-    ring: Arc<Mutex<VecDeque<f32>>>,
+    /// Engine-thread half of the SPSC ring. The consumer half lives inside the
+    /// device callback closure; there is no shared cell and therefore no lock.
+    producer: Producer<f32>,
     pub sample_rate: u32,
     pub channels: u16,
     /// Shared with the device callback. While false the callback writes silence
@@ -34,6 +44,10 @@ pub struct CpalOutput {
     /// `cpal::Stream` is `!Send`, so liveness is signalled by this flag rather
     /// than by holding the stream here (`Output` must stay `Send`).
     live: Arc<AtomicBool>,
+    /// Set by `clear()`, serviced by the next device callback. Only the consumer
+    /// half can reclaim slots, and the consumer lives in the callback — so a
+    /// producer-side `clear()` cannot drain the ring itself.
+    discard: Arc<AtomicBool>,
 }
 
 impl CpalOutput {
@@ -66,35 +80,41 @@ impl CpalOutput {
         }
         let sample_rate = config.sample_rate;
 
-        let ring: Arc<Mutex<VecDeque<f32>>> =
-            Arc::new(Mutex::new(VecDeque::with_capacity(1 << 16)));
+        // `Consumer` is not `Clone`: split once here and move it into whichever
+        // match arm is taken.
+        let (producer, mut consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
         let live = Arc::new(AtomicBool::new(false));
+        let discard = Arc::new(AtomicBool::new(false));
         let err_fn = |e| tracing::error!("cpal stream error: {e}");
 
         let stream = match sample_format {
             SampleFormat::F32 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard) = (live.clone(), discard.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| drain_into(&ring, &live, data),
+                    move |data: &mut [f32], _| drain_into(&mut consumer, &live, &discard, data),
                     err_fn,
                     None,
                 )
             }
             SampleFormat::I16 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard) = (live.clone(), discard.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [i16], _| drain_into_convert(&ring, &live, data, f32_to_i16),
+                    move |data: &mut [i16], _| {
+                        drain_into_convert(&mut consumer, &live, &discard, data, f32_to_i16)
+                    },
                     err_fn,
                     None,
                 )
             }
             SampleFormat::U16 => {
-                let (ring, live) = (ring.clone(), live.clone());
+                let (live, discard) = (live.clone(), discard.clone());
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [u16], _| drain_into_convert(&ring, &live, data, f32_to_u16),
+                    move |data: &mut [u16], _| {
+                        drain_into_convert(&mut consumer, &live, &discard, data, f32_to_u16)
+                    },
                     err_fn,
                     None,
                 )
@@ -110,16 +130,19 @@ impl CpalOutput {
         // The stream runs from here, but `live` is still false: the callback
         // writes silence rather than draining, so the engine can prefill the
         // ring before any real audio is pulled. `start()` flips it.
+        // Do NOT defer `play()` to `start()`: `clear()` relies on callbacks
+        // firing while not live to service the `discard` flag.
         stream
             .play()
             .map_err(|e| AudioError::Output(e.to_string()))?;
 
         Ok((
             Self {
-                ring,
+                producer,
                 sample_rate,
                 channels,
                 live,
+                discard,
             },
             stream,
         ))
@@ -154,30 +177,69 @@ pub fn collect_supported_configs() -> Result<Vec<ConfigRange>, AudioError> {
     Ok(collected)
 }
 
-fn drain_into(ring: &Arc<Mutex<VecDeque<f32>>>, live: &Arc<AtomicBool>, out: &mut [f32]) {
+/// Reclaim every occupied slot without delivering it. Bounded by
+/// `RING_CAPACITY`; happens only on Play/Stop, never in steady state.
+fn service_discard(consumer: &mut Consumer<f32>, discard: &AtomicBool) {
+    if discard.swap(false, Ordering::AcqRel) {
+        let n = consumer.slots();
+        if n > 0
+            && let Ok(chunk) = consumer.read_chunk(n)
+        {
+            chunk.commit_all();
+        }
+    }
+}
+
+// Discard must be serviced BEFORE the liveness check: `clear()` sets
+// `live = false`, so an early return would skip reclamation entirely.
+fn drain_into(
+    consumer: &mut Consumer<f32>,
+    live: &AtomicBool,
+    discard: &AtomicBool,
+    out: &mut [f32],
+) {
+    service_discard(consumer, discard);
     if !live.load(Ordering::Acquire) {
         out.fill(0.0);
         return;
     }
-    let mut guard = ring.lock().expect("ring poisoned");
-    for slot in out.iter_mut() {
-        *slot = guard.pop_front().unwrap_or(0.0);
-    }
+    let (_filled, remainder) = consumer.pop_partial_slice(out);
+    // Starved: fewer samples available than the device asked for.
+    remainder.fill(0.0);
 }
 
 fn drain_into_convert<T: Copy>(
-    ring: &Arc<Mutex<VecDeque<f32>>>,
-    live: &Arc<AtomicBool>,
+    consumer: &mut Consumer<f32>,
+    live: &AtomicBool,
+    discard: &AtomicBool,
     out: &mut [T],
     conv: fn(f32) -> T,
 ) {
+    service_discard(consumer, discard);
     if !live.load(Ordering::Acquire) {
         out.fill(conv(0.0));
         return;
     }
-    let mut guard = ring.lock().expect("ring poisoned");
-    for slot in out.iter_mut() {
-        *slot = conv(guard.pop_front().unwrap_or(0.0));
+    // The ring holds f32; pop through a fixed stack scratch so the realtime
+    // path never allocates.
+    let mut scratch = [0.0f32; 4096];
+    let mut written = 0;
+    while written < out.len() {
+        let want = (out.len() - written).min(scratch.len());
+        let (filled, remainder) = consumer.pop_partial_slice(&mut scratch[..want]);
+        let n = filled.len();
+        for (dst, &src) in out[written..written + n].iter_mut().zip(filled.iter()) {
+            *dst = conv(src);
+        }
+        written += n;
+        if !remainder.is_empty() {
+            // DELIBERATE: the ring is dry; further passes would also come up
+            // short. Do NOT make this `continue`.
+            break;
+        }
+    }
+    if written < out.len() {
+        out[written..].fill(conv(0.0));
     }
 }
 
@@ -191,18 +253,33 @@ fn f32_to_u16(s: f32) -> u16 {
 
 impl Output for CpalOutput {
     fn write(&mut self, samples: &[f32]) {
-        let mut guard = self.ring.lock().expect("ring poisoned");
-        guard.extend(samples.iter().copied());
+        // Bulk copy; no lock, no realloc.
+        let (_written, remainder) = self.producer.push_partial_slice(samples);
+        debug_assert!(
+            remainder.is_empty(),
+            "ring overflow ({} samples dropped). Either RING_CAPACITY ({RING_CAPACITY}) \
+             is below the refill target, or a `discard` was set and the device callback \
+             has not run since — check whether the stream is still pumping before \
+             adjusting capacity.",
+            remainder.len()
+        );
     }
 
     fn buffered_samples(&self) -> usize {
-        self.ring.lock().expect("ring poisoned").len()
+        // Producer-side view: capacity minus free slots. Must stay cheap — it is
+        // in the refill loop's `while` condition. May briefly over-report after
+        // `clear()` until the callback services `discard`; that can only cause
+        // an under-fill on one refill iteration, and `start()` is not called
+        // until the target is actually reached.
+        RING_CAPACITY - self.producer.slots()
     }
 
     fn clear(&mut self) {
-        // Go quiet first, so the callback cannot observe the emptied ring.
+        // Go quiet first, so the callback cannot observe a half-emptied ring.
         self.live.store(false, Ordering::Release);
-        self.ring.lock().expect("ring poisoned").clear();
+        // Ask the consumer (the only half that can reclaim slots) to discard
+        // everything on its next callback.
+        self.discard.store(true, Ordering::Release);
     }
 
     fn start(&mut self) {
