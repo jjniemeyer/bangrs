@@ -24,6 +24,7 @@ symphonia = { version = "0.5", features = ["all"] }
 cpal = "0.17"
 slint = "1.16"
 rfd = "0.15"
+rtrb = "0.3"
 crossbeam-channel = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
