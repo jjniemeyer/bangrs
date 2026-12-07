@@ -379,4 +379,169 @@ mod tests {
         assert_eq!(out.buffers[0], vec![0.1, 0.2, 0.3]);
         assert_eq!(out.buffers[1], vec![0.4]);
     }
+
+    struct Rig {
+        producer: Producer<f32>,
+        consumer: Consumer<f32>,
+        live: AtomicBool,
+        discard: AtomicBool,
+        short_reads: AtomicU64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
+            Self {
+                producer,
+                consumer,
+                live: AtomicBool::new(true),
+                discard: AtomicBool::new(false),
+                short_reads: AtomicU64::new(0),
+            }
+        }
+
+        fn push(&mut self, samples: &[f32]) {
+            let (_, rest) = self.producer.push_partial_slice(samples);
+            assert!(rest.is_empty());
+        }
+
+        fn drain(&mut self, out: &mut [f32]) {
+            drain_into(
+                &mut self.consumer,
+                &self.live,
+                &self.discard,
+                &self.short_reads,
+                out,
+            );
+        }
+
+        fn short_reads(&self) -> u64 {
+            self.short_reads.load(Ordering::Relaxed)
+        }
+
+        fn occupied(&self) -> usize {
+            RING_CAPACITY - self.producer.slots()
+        }
+    }
+
+    fn ramp(n: usize) -> Vec<f32> {
+        (1..=n).map(|i| i as f32 / 1000.0).collect()
+    }
+
+    #[test]
+    fn drain_into_fills_from_ring() {
+        let mut rig = Rig::new();
+        let data = ramp(8);
+        rig.push(&data);
+        let mut out = [0.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, data[..4]);
+        assert_eq!(rig.short_reads(), 0);
+    }
+
+    #[test]
+    fn drain_into_zero_fills_and_counts_short_read() {
+        let mut rig = Rig::new();
+        let data = ramp(2);
+        rig.push(&data);
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [data[0], data[1], 0.0, 0.0]);
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    #[test]
+    fn drain_into_counts_one_per_starved_callback_not_per_sample() {
+        let mut rig = Rig::new();
+        let mut out = [9.0f32; 100];
+        rig.drain(&mut out);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    #[test]
+    fn drain_into_writes_silence_when_not_live() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(10));
+        rig.live.store(false, Ordering::Release);
+        let before = rig.consumer.slots();
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(rig.consumer.slots(), before, "nothing may be drained");
+        assert_eq!(rig.short_reads(), 0);
+    }
+
+    // Paired with the test above: same `live = false`, differs only in
+    // `discard`. The 4-sample `out` against 100 buffered samples is what makes
+    // this meaningful — an ordinary drain frees at most 4. Do not enlarge it.
+    #[test]
+    fn discard_reclaims_all_occupied_slots_without_delivering() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(100));
+        rig.live.store(false, Ordering::Release);
+        rig.discard.store(true, Ordering::Release);
+        let mut out = [9.0f32; 4];
+        rig.drain(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(rig.consumer.slots(), 0);
+        assert_eq!(rig.occupied(), 0);
+    }
+
+    #[test]
+    fn discard_is_cleared_after_one_callback() {
+        let mut rig = Rig::new();
+        rig.push(&ramp(10));
+        rig.live.store(false, Ordering::Release);
+        rig.discard.store(true, Ordering::Release);
+        let mut out = [0.0f32; 4];
+        rig.drain(&mut out);
+        rig.drain(&mut out);
+        assert!(!rig.discard.load(Ordering::Acquire));
+
+        let second = [0.5f32, 0.25, -0.25, -0.5];
+        rig.push(&second);
+        rig.drain(&mut out); // still not live: must not discard again
+        assert_eq!(rig.occupied(), 4);
+        rig.live.store(true, Ordering::Release);
+        rig.drain(&mut out);
+        assert_eq!(out, second);
+    }
+
+    #[test]
+    fn drain_into_convert_matches_f32_path() {
+        let mut rig = Rig::new();
+        rig.push(&[1.0, -1.0]);
+        let mut out = [7i16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_i16,
+        );
+        assert_eq!(out, [i16::MAX, -i16::MAX, 0, 0]);
+        assert_eq!(rig.short_reads(), 1);
+
+        rig.push(&[0.5; 4]);
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_i16,
+        );
+        assert_eq!(out, [f32_to_i16(0.5); 4]);
+        assert_eq!(rig.short_reads(), 1, "a full read must not count");
+    }
+
+    #[test]
+    fn buffered_samples_tracks_pushes() {
+        let mut rig = Rig::new();
+        rig.push(&[0.1; 3]);
+        rig.push(&[0.2; 2]);
+        assert_eq!(rig.occupied(), 5);
+    }
 }
