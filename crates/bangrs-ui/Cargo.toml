@@ -13,6 +13,7 @@ bangrs-core = { path = "../bangrs-core" }
 bangrs-audio = { path = "../bangrs-audio" }
 bangrs-scan = { path = "../bangrs-scan" }
 anyhow = { workspace = true }
+camino = { workspace = true }
 slint = { workspace = true }
 rfd = { workspace = true }
 crossbeam-channel = { workspace = true }
@@ -23,5 +24,4 @@ tracing-subscriber = { workspace = true }
 slint-build = "1.16"
 
 [dev-dependencies]
-camino = { workspace = true }
 i-slint-backend-testing = "=1.16.1"

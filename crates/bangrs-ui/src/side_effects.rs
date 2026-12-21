@@ -9,7 +9,8 @@
 use crate::PlayerHandle;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Library, Track, TrackId, ViewModel, scan_summary};
+use bangrs_core::{Library, Step, Track, TrackId, ViewModel, scan_summary};
+use camino::Utf8PathBuf;
 use slint::Model;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -61,13 +62,22 @@ pub struct MainSideEffects {
     pub link: Arc<Mutex<EngineLink>>,
     pub vm: Arc<Mutex<ViewModel>>,
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
-    pub selected_row: Arc<Mutex<i32>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
 }
 
+impl MainSideEffects {
+    /// One browser step from the window. Red: updates the view model only.
+    pub fn navigate(&self, step: Step) {
+        let mut vm = self.vm.lock().unwrap();
+        *vm = vm.clone().navigate(step);
+    }
+}
+
 impl UiSideEffects for MainSideEffects {
-    fn apply_library(&self, _path: PathBuf, tracks: Vec<Track>, skipped: usize) {
+    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize) {
         let loaded = tracks.len();
+        let root = Utf8PathBuf::from_path_buf(path)
+            .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
         let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
         let library = Arc::new(Library::new(tracks));
 
@@ -79,13 +89,9 @@ impl UiSideEffects for MainSideEffects {
             link.track_ids = track_ids;
         }
 
-        // A row index from the old library means nothing in the new one — leaving
-        // it set would arm Play with an arbitrary track at the stale index.
-        *self.selected_row.lock().unwrap() = -1;
-
         let updated = ViewModel {
             status: Some(scan_summary(loaded, skipped)),
-            ..self.vm.lock().unwrap().clone().set_library(library)
+            ..self.vm.lock().unwrap().clone().set_library(library, &root)
         };
         *self.vm.lock().unwrap() = updated;
 

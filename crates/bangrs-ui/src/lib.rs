@@ -6,11 +6,13 @@ pub mod pick_state;
 pub mod picker;
 pub mod side_effects;
 pub mod track_list_model;
+pub mod wire;
 
 pub use handle::PlayerHandle;
 pub use pick_handler::on_pick_library;
 pub use pick_state::PickState;
 pub use track_list_model::TrackListModel;
+pub use wire::wire_window;
 
 slint::include_modules!();
 

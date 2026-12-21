@@ -1,5 +1,7 @@
 use crate::event::Event;
 use crate::library::{Library, TrackId, TrackRow};
+use crate::nav::{Catalog, Nav, Step};
+use camino::Utf8Path;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -8,6 +10,8 @@ pub struct ViewModel {
     pub is_paused: bool,
     pub current_track: Option<TrackId>,
     pub position_ms: u64,
+    /// The rows of the track list: what the browser shows, not the whole
+    /// library.
     pub tracks: Vec<TrackRow>,
     /// `None` = no error. Cleared by PlaybackStarted / PlaybackResumed / TrackEnded
     /// and by `set_library`; set by TrackFailed / FatalError (latest reason wins).
@@ -15,6 +19,10 @@ pub struct ViewModel {
     /// Scan progress or the last scan's summary, shown under the buttons.
     /// `None` shows nothing.
     pub status: Option<String>,
+    /// Both browse trees for the loaded library.
+    pub catalog: Arc<Catalog>,
+    /// Where the browser is, and the selected track.
+    pub nav: Nav,
 }
 
 impl ViewModel {
@@ -57,10 +65,23 @@ impl ViewModel {
         }
         self
     }
-    pub fn set_library(mut self, lib: Arc<Library>) -> Self {
+    /// A new library under `root`. Red keeps today's list: the whole
+    /// library.
+    pub fn set_library(mut self, lib: Arc<Library>, _root: &Utf8Path) -> Self {
         self.tracks = lib.iter().map(TrackRow::from).collect();
         self.error_banner = None;
         self
+    }
+
+    /// Apply one browser step and refresh the track list. Red stub.
+    pub fn navigate(self, _step: Step) -> Self {
+        self
+    }
+
+    /// The selected track's row in the track list, or -1 when nothing is
+    /// selected or the selected track isn't listed. Red stub.
+    pub fn selected_row(&self) -> i32 {
+        -1
     }
 }
 
@@ -163,7 +184,7 @@ mod tests {
             sample_track(2),
             sample_track(3),
         ]));
-        let vm = ViewModel::default().set_library(lib);
+        let vm = ViewModel::default().set_library(lib, Utf8Path::new("/tmp"));
         assert_eq!(vm.tracks.len(), 3);
     }
 
@@ -227,7 +248,10 @@ mod tests {
 
     #[test]
     fn set_library_clears_banner() {
-        let vm = banner_vm().set_library(Arc::new(Library::new(vec![sample_track(1)])));
+        let vm = banner_vm().set_library(
+            Arc::new(Library::new(vec![sample_track(1)])),
+            Utf8Path::new("/tmp"),
+        );
         assert_eq!(vm.error_banner, None);
         assert_eq!(vm.tracks.len(), 1);
     }

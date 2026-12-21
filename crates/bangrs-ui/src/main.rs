@@ -4,7 +4,7 @@ use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
-use bangrs_ui::{MainWindow, PickState, bind, on_pick_library};
+use bangrs_ui::{MainWindow, PickState, bind, on_pick_library, wire_window};
 use slint::ComponentHandle;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,19 +22,19 @@ fn main() -> anyhow::Result<()> {
     )));
     let handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>> =
         Arc::new(Mutex::new(None));
-    let selected_row: Arc<Mutex<i32>> = Arc::new(Mutex::new(-1));
 
     let picker: Arc<dyn FolderPicker> = Arc::new(RfdPicker);
     let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FilesystemScanner::new());
     let dispatcher: Arc<dyn Dispatcher> = Arc::new(SlintDispatcher);
     let pick_state = Arc::new(PickState::new());
-    let side_effects: Arc<dyn UiSideEffects> = Arc::new(MainSideEffects {
+    let main_fx = Arc::new(MainSideEffects {
         link: link.clone(),
         vm: vm.clone(),
-        handlers: handlers.clone(),
-        selected_row: selected_row.clone(),
+        handlers,
         window_weak: window.as_weak(),
     });
+    let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
+    wire_window(&window, main_fx);
 
     {
         let picker = picker.clone();
@@ -50,56 +50,6 @@ fn main() -> anyhow::Result<()> {
                 pick_state.clone(),
                 side_effects.clone(),
             );
-        });
-    }
-
-    {
-        let link = link.clone();
-        let selected_row = selected_row.clone();
-        window.on_play_clicked(move || {
-            let guard = link.lock().unwrap();
-            let row = *selected_row.lock().unwrap();
-            if row >= 0
-                && let Some(id) = guard.track_ids.get(row as usize).copied()
-            {
-                let _ = guard.handle.play(id);
-                return;
-            }
-            let _ = guard.handle.resume();
-        });
-    }
-
-    {
-        let link = link.clone();
-        window.on_pause_clicked(move || {
-            let _ = link.lock().unwrap().handle.pause();
-        });
-    }
-
-    {
-        let link = link.clone();
-        window.on_stop_clicked(move || {
-            let _ = link.lock().unwrap().handle.stop();
-        });
-    }
-
-    {
-        let selected_row = selected_row.clone();
-        let handlers = handlers.clone();
-        window.on_selection_changed(move |idx| {
-            *selected_row.lock().unwrap() = idx;
-            if let Some((sel, _)) = handlers.lock().unwrap().as_ref() {
-                sel(idx);
-            }
-        });
-    }
-
-    {
-        let handlers = handlers.clone();
-        window.on_track_activated(move |idx| {
-            if let Some((_, act)) = handlers.lock().unwrap().as_ref() {
-                act(idx);
-            }
         });
     }
 

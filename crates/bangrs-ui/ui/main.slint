@@ -15,12 +15,25 @@ export component MainWindow inherits Window {
     in-out property <int> selected-row: -1;
     in-out property <string> status: "";
 
+    // The browser: the drill-down list on the left.
+    in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
+    in-out property <[StandardListViewItem]> entries: [];
+    in-out property <int> entry-row: -1;
+    in-out property <bool> can-go-back: false;
+    // The library's formats. The box shows only when there are several.
+    in-out property <[string]> formats: [];
+    in-out property <string> format: "";
+
     callback pick-library();
     callback play-clicked();
     callback pause-clicked();
     callback stop-clicked();
     callback selection-changed(int); // row index, fires on every selection
     callback track-activated(int);   // row index, fires only on explicit activation
+    callback mode-chosen(int);       // 0 = Folders, 1 = Artists
+    callback entry-opened(int);      // row of the entry list
+    callback back-clicked();
+    callback format-chosen(string);  // a label from `formats`
 
     VerticalBox {
         HorizontalBox {
