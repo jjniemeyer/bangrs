@@ -65,23 +65,41 @@ impl ViewModel {
         }
         self
     }
-    /// A new library under `root`. Red keeps today's list: the whole
-    /// library.
-    pub fn set_library(mut self, lib: Arc<Library>, _root: &Utf8Path) -> Self {
-        self.tracks = lib.iter().map(TrackRow::from).collect();
-        self.error_banner = None;
-        self
+    /// A new library under `root`: the browser starts again at the root of
+    /// the current view, in the library's most common format, with nothing
+    /// selected.
+    pub fn set_library(self, lib: Arc<Library>, root: &Utf8Path) -> Self {
+        let catalog = Arc::new(Catalog::new(lib.tracks(), root));
+        let nav = Nav {
+            mode: self.nav.mode,
+            ..Nav::start(&catalog)
+        };
+        ViewModel {
+            tracks: catalog.rows_of(&nav.shown(&catalog)),
+            error_banner: None,
+            catalog,
+            nav,
+            ..self
+        }
     }
 
-    /// Apply one browser step and refresh the track list. Red stub.
-    pub fn navigate(self, _step: Step) -> Self {
-        self
+    /// Apply one browser step and refresh the track list.
+    pub fn navigate(self, step: Step) -> Self {
+        let nav = self.nav.step(&self.catalog, step);
+        ViewModel {
+            tracks: self.catalog.rows_of(&nav.shown(&self.catalog)),
+            nav,
+            ..self
+        }
     }
 
     /// The selected track's row in the track list, or -1 when nothing is
-    /// selected or the selected track isn't listed. Red stub.
+    /// selected or the selected track isn't listed.
     pub fn selected_row(&self) -> i32 {
-        -1
+        self.nav
+            .selected
+            .and_then(|id| self.tracks.iter().position(|r| r.id == id))
+            .map_or(-1, |i| i as i32)
     }
 }
 
