@@ -1,4 +1,4 @@
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -69,8 +69,21 @@ impl Library {
     }
 }
 
-/// Sorts tracks by folder, disc and track number. Red stub.
-pub fn sort_tracks(_tracks: &mut [Track]) {}
+/// Folder, then disc (missing counts as 1), then track number (missing
+/// sorts last).
+fn sort_key(t: &Track) -> (Option<&Utf8Path>, u32, u32) {
+    (
+        t.path.parent(),
+        t.disc.unwrap_or(1),
+        t.track_number.unwrap_or(u32::MAX),
+    )
+}
+
+/// Sorts tracks by folder, disc and track number. The sort is stable, so
+/// ties keep their input order, which is the scanner's walk order.
+pub fn sort_tracks(tracks: &mut [Track]) {
+    tracks.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+}
 
 #[cfg(test)]
 mod tests {
