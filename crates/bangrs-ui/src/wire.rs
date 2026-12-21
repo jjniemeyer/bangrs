@@ -4,7 +4,7 @@
 
 use crate::MainWindow;
 use crate::side_effects::MainSideEffects;
-use bangrs_core::Step;
+use bangrs_core::{BrowseMode, Step};
 use std::sync::Arc;
 
 /// Wire every callback except Pick Library, which needs the picker,
@@ -34,7 +34,27 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
         let _ = f.link.lock().unwrap().handle.pause();
     });
 
+    let f = fx.clone();
     window.on_stop_clicked(move || {
-        let _ = fx.link.lock().unwrap().handle.stop();
+        let _ = f.link.lock().unwrap().handle.stop();
+    });
+
+    let f = fx.clone();
+    window.on_mode_chosen(move |i| {
+        let mode = match i {
+            1 => BrowseMode::Artists,
+            _ => BrowseMode::Folders,
+        };
+        f.navigate(Step::Mode(mode));
+    });
+
+    let f = fx.clone();
+    window.on_entry_opened(move |row| f.navigate(Step::Open(row)));
+
+    let f = fx.clone();
+    window.on_back_clicked(move || f.navigate(Step::Back));
+
+    window.on_format_chosen(move |label| {
+        fx.navigate(Step::Format(label.to_string()));
     });
 }

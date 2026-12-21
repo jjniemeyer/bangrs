@@ -1,5 +1,7 @@
 // Minimal Slint UI — green agent can iterate.
-import { Button, VerticalBox, HorizontalBox, ListView, StandardListView } from "std-widgets.slint";
+import {
+    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView
+} from "std-widgets.slint";
 
 export component MainWindow inherits Window {
     title: "bangrs";
@@ -65,13 +67,49 @@ export component MainWindow inherits Window {
             Text { text: root.error-banner; }
         }
 
-        StandardListView {
-            model: root.tracks;
-            // Two-way, so Rust clearing selected-row also clears the
-            // highlight.
-            current-item <=> root.selected-row;
-            current-item-changed(idx) => {
-                root.selection-changed(idx);
+        HorizontalBox {
+            VerticalBox {
+                HorizontalBox {
+                    Button {
+                        text: "Folders";
+                        primary: root.browse-mode == 0;
+                        clicked => { root.mode-chosen(0); }
+                    }
+                    Button {
+                        text: "Artists";
+                        primary: root.browse-mode == 1;
+                        clicked => { root.mode-chosen(1); }
+                    }
+                    Button {
+                        text: "Back";
+                        enabled: root.can-go-back;
+                        clicked => { root.back-clicked(); }
+                    }
+                }
+                StandardListView {
+                    model: root.entries;
+                    // Two-way, so Rust can clear the highlight after going
+                    // into an entry; a click on the same row then still fires.
+                    current-item <=> root.entry-row;
+                    current-item-changed(idx) => { root.entry-opened(idx); }
+                }
+            }
+            VerticalBox {
+                if root.formats.length > 1: ComboBox {
+                    accessible-label: "Format";
+                    model: root.formats;
+                    current-value <=> root.format;
+                    selected(label) => { root.format-chosen(label); }
+                }
+                StandardListView {
+                    model: root.tracks;
+                    // Two-way, so Rust clearing selected-row also clears
+                    // the highlight.
+                    current-item <=> root.selected-row;
+                    current-item-changed(idx) => {
+                        root.selection-changed(idx);
+                    }
+                }
             }
         }
     }
