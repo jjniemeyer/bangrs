@@ -67,8 +67,10 @@ impl ViewModel {
 /// The status line after a scan: `"1998 tracks"` or
 /// `"1998 tracks, 11 files skipped"`.
 pub fn scan_summary(loaded: usize, skipped: usize) -> String {
-    let _ = (loaded, skipped);
-    String::new()
+    match skipped {
+        0 => format!("{loaded} tracks"),
+        n => format!("{loaded} tracks, {n} files skipped"),
+    }
 }
 
 #[cfg(test)]
