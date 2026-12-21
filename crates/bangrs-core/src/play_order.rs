@@ -10,23 +10,30 @@ use crate::library::{Track, TrackId};
 /// Where a track sits in its album: disc (missing counts as 1), then track
 /// number (missing sorts last). The same key `sort_tracks` uses inside a
 /// folder.
-pub fn album_position(_track: &Track) -> (u32, u32) {
-    (0, 0)
+pub fn album_position(track: &Track) -> (u32, u32) {
+    (
+        track.disc.unwrap_or(1),
+        track.track_number.unwrap_or(u32::MAX),
+    )
 }
 
 /// The tracks for `Command::SetUpcoming` when the user switches format
 /// while `current` plays: every track of `album` (the album in the new
 /// format, in play order) whose position comes after `current`'s.
 pub fn upcoming_after<'a>(
-    _album: impl IntoIterator<Item = &'a Track>,
-    _current: &Track,
+    album: impl IntoIterator<Item = &'a Track>,
+    current: &Track,
 ) -> Vec<TrackId> {
-    Vec::new()
+    let after = album_position(current);
+    album
+        .into_iter()
+        .filter(|t| album_position(t) > after)
+        .map(|t| t.id)
+        .collect()
 }
 
 /// One play list, followed on the UI side through the engine's events.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)] // red: green reads the fields and drops this
 pub struct ListTally {
     last: TrackId,
     failed: usize,
@@ -45,19 +52,51 @@ pub enum Tally {
 impl ListTally {
     /// The tally for `Command::PlayList { tracks, start }`. `None` when
     /// the engine would ignore the list (`start` out of range).
-    pub fn new(_tracks: &[TrackId], _start: usize) -> Option<Self> {
-        None
+    pub fn new(tracks: &[TrackId], start: usize) -> Option<Self> {
+        tracks
+            .get(start..)
+            .and_then(<[TrackId]>::last)
+            .map(|&last| Self {
+                last,
+                failed: 0,
+                played: false,
+            })
     }
 
     /// After `Command::SetUpcoming(upcoming)` while `current` plays: the
     /// list now ends with `upcoming`, or with `current` if it is empty.
-    pub fn set_upcoming(self, _upcoming: &[TrackId], _current: TrackId) -> Self {
-        self
+    pub fn set_upcoming(self, upcoming: &[TrackId], current: TrackId) -> Self {
+        Self {
+            last: upcoming.last().copied().unwrap_or(current),
+            ..self
+        }
     }
 
     /// Follow one engine event.
-    pub fn apply(self, _ev: &Event) -> Tally {
-        Tally::Going(self)
+    pub fn apply(self, ev: &Event) -> Tally {
+        match ev {
+            Event::PlaybackStarted { .. } => Tally::Going(Self {
+                played: true,
+                ..self
+            }),
+            Event::TrackFailed { track_id, reason } if *track_id == self.last => {
+                Tally::Over(self.all_failed(reason))
+            }
+            Event::TrackFailed { .. } => Tally::Going(Self {
+                failed: self.failed + 1,
+                ..self
+            }),
+            Event::TrackEnded { track_id } if *track_id == self.last => Tally::Over(None),
+            Event::PlaybackStopped | Event::FatalError(_) => Tally::Over(None),
+            _ => Tally::Going(self),
+        }
+    }
+
+    /// The banner when the last track failed too. A list of one keeps the
+    /// plain `TrackFailed` banner.
+    fn all_failed(&self, reason: &str) -> Option<String> {
+        let failed = self.failed + 1;
+        (!self.played && failed > 1).then(|| format!("All {failed} tracks failed. Last: {reason}"))
     }
 }
 

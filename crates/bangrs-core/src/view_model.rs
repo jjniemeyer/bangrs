@@ -1,8 +1,8 @@
-use crate::browse::Formats;
+use crate::browse::{Formats, choose};
 use crate::event::Event;
 use crate::library::{Library, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
-use crate::play_order::ListTally;
+use crate::play_order::{ListTally, Tally, upcoming_after};
 use camino::Utf8Path;
 use std::sync::Arc;
 
@@ -75,25 +75,42 @@ impl ViewModel {
                 self.position_ms = *ms;
             }
         }
+        match self.list.take().map(|t| t.apply(ev)) {
+            Some(Tally::Going(t)) => self.list = Some(t),
+            Some(Tally::Over(Some(banner))) => self.error_banner = Some(banner),
+            _ => {}
+        }
         self
     }
     /// The UI sent `Command::PlayList { tracks, start }` with the shown
     /// tracks.
-    pub fn start_list(self, _tracks: &[TrackId], _start: usize) -> Self {
-        self
+    pub fn start_list(self, tracks: &[TrackId], start: usize) -> Self {
+        Self {
+            list: ListTally::new(tracks, start),
+            started_at: tracks.get(start).copied(),
+            playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
+            ..self
+        }
     }
     /// Whether Play on the selected row resumes instead of starting it:
     /// playback is paused and the row is the one the list started at.
     pub fn play_resumes(&self) -> bool {
-        false
+        self.is_paused && self.started_at.is_some() && self.nav.selected == self.started_at
     }
     /// What follows the playing track in the preferred format. `None` when
     /// nothing plays, or the playing track isn't in the loaded library.
     pub fn upcoming(&self) -> Option<Vec<TrackId>> {
-        None
+        let current = self.library.get(self.current_track?)?;
+        let (_, ids) = choose(&self.playing_from, self.nav.format)?;
+        let album = ids.iter().filter_map(|&id| self.library.get(id));
+        Some(upcoming_after(album, current))
     }
     /// The UI sent `Command::SetUpcoming(upcoming)`.
-    pub fn set_upcoming(self, _upcoming: &[TrackId]) -> Self {
+    pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {
+        self.list = match (self.list.take(), self.current_track) {
+            (Some(t), Some(current)) => Some(t.set_upcoming(upcoming, current)),
+            (list, _) => list,
+        };
         self
     }
     /// A new library under `root`: the browser starts again at the root of
