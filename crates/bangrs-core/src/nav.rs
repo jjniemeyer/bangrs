@@ -4,7 +4,9 @@
 //! `Nav` that says where the user is and which track is selected. Nothing
 //! here touches Slint.
 
-use crate::browse::Formats;
+use crate::browse::{
+    Folder, Formats, by_artist, choose, default_format, folder_tree, group, library_formats,
+};
 use crate::library::{AudioFormat, Track, TrackId, TrackRow};
 use camino::Utf8Path;
 use std::collections::HashMap;
@@ -70,42 +72,150 @@ pub struct Nav {
 }
 
 impl Catalog {
-    /// Build both trees. Red stub.
-    pub fn new(_tracks: &[Track], _root: &Utf8Path) -> Self {
-        Catalog::default()
+    pub fn new(tracks: &[Track], root: &Utf8Path) -> Self {
+        let albums = group(tracks);
+        let artists = by_artist(&albums)
+            .into_iter()
+            .map(|(artist, albums)| Node {
+                label: artist.name.clone(),
+                children: albums
+                    .into_iter()
+                    .map(|a| Node {
+                        label: a.title.clone(),
+                        children: vec![],
+                        tracks: a.tracks.clone(),
+                    })
+                    .collect(),
+                tracks: Formats::new(),
+            })
+            .collect();
+        Catalog {
+            folders: folder_node(folder_tree(tracks, root)),
+            artists: Node {
+                children: artists,
+                ..Node::default()
+            },
+            formats: library_formats(tracks),
+            default_format: default_format(tracks),
+            rows: tracks.iter().map(|t| (t.id, TrackRow::from(t))).collect(),
+        }
+    }
+
+    pub fn tree(&self, mode: BrowseMode) -> &Node {
+        match mode {
+            BrowseMode::Folders => &self.folders,
+            BrowseMode::Artists => &self.artists,
+        }
+    }
+
+    /// The rows for `ids`, in order.
+    pub fn rows_of(&self, ids: &[TrackId]) -> Vec<TrackRow> {
+        ids.iter()
+            .filter_map(|id| self.rows.get(id).cloned())
+            .collect()
+    }
+}
+
+fn folder_node(f: Folder) -> Node {
+    Node {
+        label: f.name,
+        children: f.children.into_iter().map(folder_node).collect(),
+        tracks: f.tracks,
     }
 }
 
 impl Nav {
     /// The root of the Folders view, in the library's most common format.
-    /// Red stub.
-    pub fn start(_catalog: &Catalog) -> Self {
-        Nav::default()
+    pub fn start(catalog: &Catalog) -> Self {
+        Nav {
+            format: catalog.default_format,
+            ..Nav::default()
+        }
     }
 
-    /// Red stub.
-    pub fn step(self, _catalog: &Catalog, _step: Step) -> Self {
-        self
+    pub fn step(self, catalog: &Catalog, step: Step) -> Self {
+        match step {
+            Step::Mode(mode) => Nav {
+                mode,
+                path: vec![],
+                open: None,
+                ..self
+            },
+            Step::Open(row) => match self.child(catalog, row) {
+                Some((i, true)) => Nav {
+                    open: Some(i),
+                    ..self
+                },
+                Some((i, false)) => Nav {
+                    path: [&self.path[..], &[i]].concat(),
+                    open: None,
+                    ..self
+                },
+                None => self,
+            },
+            Step::Back => Nav {
+                path: self.path[..self.path.len().saturating_sub(1)].to_vec(),
+                open: None,
+                ..self
+            },
+            Step::Format(label) => Nav {
+                format: catalog
+                    .formats
+                    .iter()
+                    .find(|f| f.label() == label)
+                    .copied()
+                    .or(self.format),
+                ..self
+            },
+            Step::Select(row) => {
+                let shown = self.shown(catalog);
+                Nav {
+                    selected: usize::try_from(row)
+                        .ok()
+                        .and_then(|i| shown.get(i).copied()),
+                    ..self
+                }
+            }
+        }
     }
 
-    /// Labels of the entries at the current level. Red stub.
-    pub fn entries(&self, _catalog: &Catalog) -> Vec<String> {
-        Vec::new()
+    /// Labels of the entries at the current level.
+    pub fn entries(&self, catalog: &Catalog) -> Vec<String> {
+        self.level(catalog)
+            .map(|n| n.children.iter().map(|c| c.label.clone()).collect())
+            .unwrap_or_default()
     }
 
     /// The track list: the open leaf's tracks, else the current level's
-    /// own, in the preferred format. Red stub.
-    pub fn shown(&self, _catalog: &Catalog) -> Vec<TrackId> {
-        Vec::new()
+    /// own, in the preferred format.
+    pub fn shown(&self, catalog: &Catalog) -> Vec<TrackId> {
+        self.level(catalog)
+            .map(|n| self.open.and_then(|i| n.children.get(i)).unwrap_or(n))
+            .and_then(|n| choose(&n.tracks, self.format))
+            .map(|(_, ids)| ids.to_vec())
+            .unwrap_or_default()
     }
 
-    /// The open leaf's row in the entry list, or -1. Red stub.
+    /// The open leaf's row in the entry list, or -1.
     pub fn entry_row(&self) -> i32 {
-        -1
+        self.open.map_or(-1, |i| i as i32)
     }
 
-    /// Red stub.
     pub fn can_go_back(&self) -> bool {
-        false
+        !self.path.is_empty()
+    }
+
+    /// Entry `row` at the current level, and whether it is a leaf.
+    fn child(&self, catalog: &Catalog, row: i32) -> Option<(usize, bool)> {
+        let i = usize::try_from(row).ok()?;
+        let child = self.level(catalog)?.children.get(i)?;
+        Some((i, child.children.is_empty()))
+    }
+
+    /// The node the entry list shows.
+    fn level<'a>(&self, catalog: &'a Catalog) -> Option<&'a Node> {
+        self.path
+            .iter()
+            .try_fold(catalog.tree(self.mode), |n, &i| n.children.get(i))
     }
 }
