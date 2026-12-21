@@ -12,6 +12,9 @@ pub struct ViewModel {
     /// `None` = no error. Cleared by PlaybackStarted / PlaybackResumed / TrackEnded
     /// and by `set_library`; set by TrackFailed / FatalError (latest reason wins).
     pub error_banner: Option<String>,
+    /// Scan progress or the last scan's summary, shown under the buttons.
+    /// `None` shows nothing.
+    pub status: Option<String>,
 }
 
 impl ViewModel {
@@ -61,6 +64,13 @@ impl ViewModel {
     }
 }
 
+/// The status line after a scan: `"1998 tracks"` or
+/// `"1998 tracks, 11 files skipped"`.
+pub fn scan_summary(loaded: usize, skipped: usize) -> String {
+    let _ = (loaded, skipped);
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +89,8 @@ mod tests {
             sample_rate: 44100,
             channels: 2,
             replay_gain_db: None,
+            disc: None,
+            track_number: None,
         }
     }
 

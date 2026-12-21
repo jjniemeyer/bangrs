@@ -17,14 +17,17 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 pub trait UiSideEffects: Send + Sync {
-    /// A successful scan: install the new library via `Command::SetLibrary` on
-    /// the persistent engine, rewire the selection/activation handlers, refresh
-    /// the view model, and call `bind` on the upgraded window.
-    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>);
+    /// A finished scan that read at least one track, or found no files:
+    /// install the library, rewire the handlers, refresh the view model,
+    /// clear the selection, and show the summary (`skipped` files failed).
+    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize);
 
-    /// A failed scan: surface the error in the banner without disturbing the
-    /// currently-loaded library or its engine.
+    /// A scan where every file failed: show the error in the banner without
+    /// disturbing the loaded library or its engine.
     fn set_banner(&self, message: String);
+
+    /// Files seen so far by a running scan, including ones that failed.
+    fn scan_progress(&self, files_seen: usize);
 }
 
 pub struct EngineLink {
@@ -63,7 +66,7 @@ pub struct MainSideEffects {
 }
 
 impl UiSideEffects for MainSideEffects {
-    fn apply_library(&self, _path: PathBuf, tracks: Vec<Track>) {
+    fn apply_library(&self, _path: PathBuf, tracks: Vec<Track>, _skipped: usize) {
         let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
         let library = Arc::new(Library::new(tracks));
 
@@ -105,4 +108,6 @@ impl UiSideEffects for MainSideEffects {
             crate::bind(&w, &vm);
         }
     }
+
+    fn scan_progress(&self, _files_seen: usize) {}
 }

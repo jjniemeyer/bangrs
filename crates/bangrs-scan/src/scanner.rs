@@ -60,6 +60,8 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
         sample_rate: props.sample_rate().unwrap_or(0),
         channels: props.channels().map(u16::from).unwrap_or(0),
         replay_gain_db: None,
+        disc: None,
+        track_number: None,
     })
 }
 

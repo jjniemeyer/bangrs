@@ -79,9 +79,11 @@ impl RecordingSideEffects {
 }
 
 impl UiSideEffects for RecordingSideEffects {
-    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>) {
+    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, _skipped: usize) {
         self.inner.lock().unwrap().applied.push((path, tracks));
     }
+
+    fn scan_progress(&self, _files_seen: usize) {}
 
     fn set_banner(&self, message: String) {
         self.inner.lock().unwrap().banners.push(message);
@@ -99,6 +101,8 @@ fn track(id: u64, title: &str) -> Track {
         sample_rate: 44_100,
         channels: 2,
         replay_gain_db: None,
+        disc: None,
+        track_number: None,
     }
 }
 

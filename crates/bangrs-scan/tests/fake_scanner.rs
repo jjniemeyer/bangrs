@@ -15,6 +15,8 @@ fn sample(id: u64) -> Track {
         sample_rate: 44100,
         channels: 2,
         replay_gain_db: None,
+        disc: None,
+        track_number: None,
     }
 }
 

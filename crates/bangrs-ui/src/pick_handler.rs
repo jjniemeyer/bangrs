@@ -50,7 +50,7 @@ pub fn on_pick_library(
                     side_effects_for_closure.set_banner(format!("Library scan failed: {e}"));
                 }
                 None => {
-                    side_effects_for_closure.apply_library(path_for_closure, tracks);
+                    side_effects_for_closure.apply_library(path_for_closure, tracks, 0);
                 }
             }
         }));

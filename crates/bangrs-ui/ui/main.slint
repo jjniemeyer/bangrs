@@ -13,6 +13,7 @@ export component MainWindow inherits Window {
     in-out property <[StandardListViewItem]> tracks: [];
     in-out property <string> error-banner: "";
     in-out property <int> selected-row: -1;
+    in-out property <string> status: "";
 
     callback pick-library();
     callback play-clicked();

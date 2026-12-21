@@ -19,6 +19,8 @@ pub struct Track {
     pub sample_rate: u32,
     pub channels: u16,
     pub replay_gain_db: Option<f32>,
+    pub disc: Option<u32>,
+    pub track_number: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +69,9 @@ impl Library {
     }
 }
 
+/// Sorts tracks by folder, disc and track number. Red stub.
+pub fn sort_tracks(_tracks: &mut [Track]) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +87,8 @@ mod tests {
             sample_rate: 44100,
             channels: 2,
             replay_gain_db: None,
+            disc: None,
+            track_number: None,
         }
     }
 
