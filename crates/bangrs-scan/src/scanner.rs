@@ -2,8 +2,9 @@ use crate::error::ScanError;
 use bangrs_core::{AudioFormat, Track, TrackId};
 use camino::Utf8PathBuf;
 use lofty::file::AudioFile;
-use lofty::file::{FileType, TaggedFileExt};
-use lofty::tag::Accessor;
+use lofty::file::{FileType, TaggedFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,10 +36,17 @@ impl FilesystemScanner {
     }
 }
 
+/// Read a file's tags and properties, with the type taken from its first
+/// bytes. `lofty::read_from_path` trusts the extension, so it reads an Opus
+/// file named `.ogg` as Vorbis and fails.
+fn read_tagged(path: &Path) -> lofty::error::Result<TaggedFile> {
+    Probe::open(path)?.guess_file_type()?.read()
+}
+
 fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
     let utf8_path = Utf8PathBuf::from_path_buf(path.to_path_buf())
         .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
-    let tagged = lofty::read_from_path(path).map_err(|source| ScanError::TagRead {
+    let tagged = read_tagged(path).map_err(|source| ScanError::TagRead {
         path: utf8_path.clone(),
         source,
     })?;
@@ -62,16 +70,24 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
         replay_gain_db: None,
         disc: tag.and_then(|t| t.disk()),
         track_number: tag.and_then(|t| t.track()),
-        album_artist: None,
-        format: AudioFormat::OTHER,
+        album_artist: tag
+            .and_then(|t| t.get_string(ItemKey::AlbumArtist))
+            .map(str::to_string),
+        format: format_of(tagged.file_type()),
     })
 }
 
 /// The format of a file as lofty detected it from its content. An `.ogg`
 /// can hold Vorbis or Opus, so the extension can't tell.
 pub fn format_of(file_type: FileType) -> AudioFormat {
-    let _ = file_type;
-    AudioFormat::OTHER
+    match file_type {
+        FileType::Mpeg => AudioFormat::MP3,
+        FileType::Vorbis => AudioFormat::VORBIS,
+        FileType::Opus => AudioFormat::OPUS,
+        FileType::Flac => AudioFormat::FLAC,
+        FileType::Wav => AudioFormat::WAV,
+        _ => AudioFormat::OTHER,
+    }
 }
 
 /// macOS metadata: AppleDouble `._*` files and `__MACOSX` folders. They
