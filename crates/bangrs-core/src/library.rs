@@ -81,6 +81,9 @@ impl Library {
     pub fn get(&self, id: TrackId) -> Option<&Track> {
         self.by_id.get(&id).map(|&i| &self.tracks[i])
     }
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
     pub fn iter(&self) -> std::slice::Iter<'_, Track> {
         self.tracks.iter()
     }
