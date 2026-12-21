@@ -11,20 +11,21 @@ use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_han
 use bangrs_audio::Event;
 use bangrs_core::{Library, Step, Track, TrackId, ViewModel, scan_summary};
 use camino::Utf8PathBuf;
-use slint::Model;
+use slint::{Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 pub trait UiSideEffects: Send + Sync {
-    /// A finished scan that read at least one track, or found no files:
-    /// install the library, rewire the handlers, refresh the view model,
-    /// clear the selection, and show the summary (`skipped` files failed).
+    /// A finished scan that read at least one track, or found no files: install
+    /// the new library via `Command::SetLibrary` on the persistent engine, rewire
+    /// the selection/activation handlers, refresh the view model, clear the
+    /// selection, and show the summary (`skipped` files failed to read).
     fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize);
 
-    /// A scan where every file failed: show the error in the banner without
-    /// disturbing the loaded library or its engine.
+    /// A scan where every file failed: surface the error in the banner without
+    /// disturbing the currently-loaded library or its engine.
     fn set_banner(&self, message: String);
 
     /// Files seen so far by a running scan, including ones that failed.
@@ -66,11 +67,73 @@ pub struct MainSideEffects {
 }
 
 impl MainSideEffects {
-    /// One browser step from the window. Red: updates the view model only.
+    /// One browser step from the window. Selecting a track changes only
+    /// the view model: the window already shows the highlight. Every other
+    /// step redraws both lists.
     pub fn navigate(&self, step: Step) {
-        let mut vm = self.vm.lock().unwrap();
-        *vm = vm.clone().navigate(step);
+        let redraw = !matches!(step, Step::Select(_));
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            *vm = vm.clone().navigate(step);
+            vm.clone()
+        };
+        if redraw {
+            self.show(&vm);
+        }
     }
+
+    /// Point Play at the listed tracks and copy the browser into the
+    /// window. Called without the view model locked, since Slint may call
+    /// back into it.
+    fn show(&self, vm: &ViewModel) {
+        let ids: Vec<TrackId> = vm.tracks.iter().map(|r| r.id).collect();
+        {
+            let mut link = self.link.lock().unwrap();
+            let sink: Arc<dyn CommandSink> = Arc::new(link.handle.clone());
+            *self.handlers.lock().unwrap() = Some(wire_handlers(sink, Arc::new(ids.clone())));
+            link.track_ids = ids;
+        }
+        if let Some(w) = self.window_weak.upgrade() {
+            show_browser(&w, vm);
+            crate::bind(&w, vm);
+        }
+    }
+}
+
+/// Copy the browser's state into the window: both lists, their
+/// highlights, Back, the view switch and the format box.
+pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
+    if let Some(m) = w
+        .get_tracks()
+        .as_any()
+        .downcast_ref::<crate::TrackListModel>()
+    {
+        m.replace_all(&vm.tracks);
+    }
+    let entries: Vec<StandardListViewItem> = vm
+        .nav
+        .entries(&vm.catalog)
+        .into_iter()
+        .map(|e| SharedString::from(e).into())
+        .collect();
+    w.set_entries(ModelRc::new(VecModel::from(entries)));
+    // Setting these from Rust fires no callback (they are two-way bound to
+    // the lists' `current-item`).
+    w.set_entry_row(vm.nav.entry_row());
+    w.set_selected_row(vm.selected_row());
+    w.set_can_go_back(vm.nav.can_go_back());
+    w.set_browse_mode(match vm.nav.mode {
+        bangrs_core::BrowseMode::Folders => 0,
+        bangrs_core::BrowseMode::Artists => 1,
+    });
+    let formats: Vec<SharedString> = vm
+        .catalog
+        .formats
+        .iter()
+        .map(|f| f.label().into())
+        .collect();
+    w.set_formats(ModelRc::new(VecModel::from(formats)));
+    w.set_format(vm.nav.format.map(|f| f.label()).unwrap_or_default().into());
 }
 
 impl UiSideEffects for MainSideEffects {
@@ -78,40 +141,26 @@ impl UiSideEffects for MainSideEffects {
         let loaded = tracks.len();
         let root = Utf8PathBuf::from_path_buf(path)
             .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
-        let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
         let library = Arc::new(Library::new(tracks));
+        let _ = self
+            .link
+            .lock()
+            .unwrap()
+            .handle
+            .set_library(library.clone());
 
-        {
-            let mut link = self.link.lock().unwrap();
-            let _ = link.handle.set_library(library.clone());
-            let sink: Arc<dyn CommandSink> = Arc::new(link.handle.clone());
-            *self.handlers.lock().unwrap() = Some(wire_handlers(sink, Arc::new(track_ids.clone())));
-            link.track_ids = track_ids;
-        }
-
-        let updated = ViewModel {
-            status: Some(scan_summary(loaded, skipped)),
-            ..self.vm.lock().unwrap().clone().set_library(library, &root)
+        // The browser starts again at the root with nothing selected, so no
+        // row from the old library can arm Play.
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            *vm = ViewModel {
+                status: Some(scan_summary(loaded, skipped)),
+                ..vm.clone().set_library(library, &root)
+            };
+            vm.clone()
         };
-        *self.vm.lock().unwrap() = updated;
-
-        if let Some(w) = self.window_weak.upgrade() {
-            let vm = self.vm.lock().unwrap();
-            if let Some(m) = w
-                .get_tracks()
-                .as_any()
-                .downcast_ref::<crate::TrackListModel>()
-            {
-                m.replace_all(&vm.tracks);
-            }
-            // With `current-item <=> selected-row`, this also clears the
-            // list's highlight. Setting it from Rust fires no callback, so
-            // the Rust reset above is still needed.
-            w.set_selected_row(-1);
-            crate::bind(&w, &vm);
-        }
+        self.show(&vm);
     }
-
     fn set_banner(&self, message: String) {
         {
             let mut vm = self.vm.lock().unwrap();
