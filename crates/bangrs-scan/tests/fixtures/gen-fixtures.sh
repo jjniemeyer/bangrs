@@ -24,3 +24,14 @@ sox -n -r 44100 -c 2 tagless.wav synth 0.5 sine 220
 ffmpeg -y -f lavfi -i "sine=frequency=330:duration=1" -metadata title="Intact Tag" corrupt-tags.mp3
 # Overwrite the first few bytes of the ID3 header with garbage to corrupt it
 printf '\x01\x02\x03\x04' | dd of=corrupt-tags.mp3 bs=1 seek=3 count=4 conv=notrunc 2>/dev/null
+
+# sine-550-1s.ogg — Ogg Vorbis
+ffmpeg -y -f lavfi -i "sine=frequency=550:duration=1" -c:a libvorbis \
+    -metadata title="Sine 550" -metadata artist="TestArtist" \
+    -metadata album="TestAlbum" sine-550-1s.ogg
+
+# sine-660-1s-opus.ogg — Ogg Opus with an .ogg name, so the extension
+# can't tell the codec
+ffmpeg -y -f lavfi -i "sine=frequency=660:duration=1" -c:a libopus \
+    -b:a 32k -metadata title="Sine 660" -metadata artist="TestArtist" \
+    -metadata album="TestAlbum" sine-660-1s-opus.ogg

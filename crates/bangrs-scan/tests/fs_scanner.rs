@@ -1,7 +1,8 @@
-use bangrs_scan::{FilesystemScanner, Scanner};
+use bangrs_core::{AudioFormat, Track};
+use bangrs_scan::{FilesystemScanner, Scanner, format_of};
 use lofty::config::WriteOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::tag::Accessor;
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
+use lofty::tag::{Accessor, ItemKey};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,17 +16,18 @@ fn fixtures_dir() -> PathBuf {
 fn scans_all_fixture_files() {
     let scanner = FilesystemScanner::default();
     let results: Vec<_> = scanner.scan(&fixtures_dir()).collect();
-    // 5 fixtures: silence-1s.wav, sine-440-1s.mp3, sine-880-1s.flac, tagless.wav, corrupt-tags.mp3
+    // 7 fixtures: silence-1s.wav, sine-440-1s.mp3, sine-880-1s.flac,
+    // tagless.wav, corrupt-tags.mp3, sine-550-1s.ogg, sine-660-1s-opus.ogg
     let ok_count = results.iter().filter(|r| r.is_ok()).count();
     let err_count = results.iter().filter(|r| r.is_err()).count();
     assert_eq!(
         ok_count + err_count,
-        5,
-        "expected 5 total results, got {ok_count} ok + {err_count} err"
+        7,
+        "expected 7 total results, got {ok_count} ok + {err_count} err"
     );
     assert!(
-        ok_count >= 4,
-        "expected at least 4 scannable fixtures, got {ok_count}"
+        ok_count >= 6,
+        "expected at least 6 scannable fixtures, got {ok_count}"
     );
 }
 
@@ -171,4 +173,88 @@ fn walk_order_is_by_file_name() {
         .map(|t| t.path.file_name().unwrap().to_string())
         .collect();
     assert_eq!(names, vec!["a.mp3", "b.mp3", "c.mp3"]);
+}
+
+/// The one track a scan of `dir` reads.
+fn only_track(dir: &Path) -> Track {
+    let tracks: Vec<Track> = FilesystemScanner::new().scan(dir).flatten().collect();
+    assert_eq!(tracks.len(), 1, "expected exactly one readable track");
+    tracks.into_iter().next().unwrap()
+}
+
+/// A copy of `fixture` in a fresh temp dir, with the album artist set.
+fn with_album_artist(fixture: &str, name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(fixture);
+    copy_fixture(fixture, &path);
+    let mut tagged = lofty::read_from_path(&path).unwrap();
+    tagged
+        .primary_tag_mut()
+        .unwrap()
+        .insert_text(ItemKey::AlbumArtist, name.into());
+    tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+    dir
+}
+
+#[test]
+fn reads_album_artist_from_id3() {
+    let dir = with_album_artist("sine-440-1s.mp3", "The Band");
+    assert_eq!(
+        only_track(dir.path()).album_artist.as_deref(),
+        Some("The Band")
+    );
+}
+
+#[test]
+fn reads_album_artist_from_vorbis_comments() {
+    let dir = with_album_artist("sine-550-1s.ogg", "The Band");
+    assert_eq!(
+        only_track(dir.path()).album_artist.as_deref(),
+        Some("The Band")
+    );
+}
+
+#[test]
+fn missing_album_artist_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    copy_fixture("sine-440-1s.mp3", &dir.path().join("a.mp3"));
+    assert_eq!(only_track(dir.path()).album_artist, None);
+}
+
+#[test]
+fn format_comes_from_each_fixture() {
+    [
+        ("sine-440-1s.mp3", AudioFormat::MP3),
+        ("sine-880-1s.flac", AudioFormat::FLAC),
+        ("silence-1s.wav", AudioFormat::WAV),
+        ("sine-550-1s.ogg", AudioFormat::VORBIS),
+        ("sine-660-1s-opus.ogg", AudioFormat::OPUS),
+    ]
+    .into_iter()
+    .for_each(|(fixture, format)| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture(fixture, &dir.path().join(fixture));
+        assert_eq!(only_track(dir.path()).format, format, "{fixture}");
+    });
+}
+
+#[test]
+fn ogg_name_holds_vorbis_or_opus() {
+    [
+        ("sine-550-1s.ogg", AudioFormat::VORBIS),
+        ("sine-660-1s-opus.ogg", AudioFormat::OPUS),
+    ]
+    .into_iter()
+    .for_each(|(fixture, format)| {
+        let dir = tempfile::tempdir().unwrap();
+        copy_fixture(fixture, &dir.path().join("same-name.ogg"));
+        assert_eq!(only_track(dir.path()).format, format, "{fixture}");
+    });
+}
+
+#[test]
+fn other_file_types_are_other() {
+    [FileType::Speex, FileType::Aac, FileType::Mp4]
+        .into_iter()
+        .for_each(|ft| assert_eq!(format_of(ft), AudioFormat::OTHER, "{ft:?}"));
 }
