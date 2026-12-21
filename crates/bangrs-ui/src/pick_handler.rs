@@ -1,24 +1,41 @@
 //! Worker-thread orchestration for the Pick Library button.
 //!
 //! `on_pick_library` is the entry point: it spawns a worker thread that
-//! invokes the picker, runs the scanner, and dispatches a UI-thread closure
-//! that either installs the library (success) or surfaces an error (failure).
-//! The supersession check via `PickState` ensures that a slow scan whose
-//! result arrives after a newer pick has been issued is dropped silently.
+//! invokes the picker, runs the scanner, and dispatches UI-thread closures:
+//! progress counts while the scan runs, then either the library (some
+//! tracks read, or no files at all) or an error banner (only failures).
+//! The supersession check via `PickState` drops progress and results from
+//! a scan whose folder was chosen before a newer one.
 
 use crate::dispatcher::Dispatcher;
 use crate::pick_state::PickState;
 use crate::picker::FolderPicker;
 use crate::side_effects::UiSideEffects;
-use bangrs_scan::Scanner;
+use bangrs_core::{Track, sort_tracks};
+use bangrs_scan::{ScanError, Scanner};
 use std::sync::Arc;
+
+/// The worker dispatches a progress count every this many files.
+pub const PROGRESS_EVERY: usize = 250;
+
+/// Tracks read, files that failed, and the first failure.
+type Scanned = (Vec<Track>, usize, Option<ScanError>);
+
+fn tally((mut ok, failed, first): Scanned, item: Result<Track, ScanError>) -> Scanned {
+    match item {
+        Ok(track) => {
+            ok.push(track);
+            (ok, failed, first)
+        }
+        Err(e) => (ok, failed + 1, first.or(Some(e))),
+    }
+}
 
 /// Spawn a worker thread to run the pick + scan + dispatch pipeline.
 ///
-/// Returns immediately. The dispatched closure runs on the UI thread (per the
-/// `Dispatcher` contract) and either calls `side_effects.apply_library(...)`
-/// on success or `side_effects.set_banner(...)` on failure. Superseded picks
-/// drop silently with no side effect.
+/// Returns immediately. The sequence number is taken only once the picker
+/// returns a folder, so a cancelled dialog never supersedes a running
+/// scan, and the folder chosen last wins.
 pub fn on_pick_library(
     picker: Arc<dyn FolderPicker>,
     scanner: Arc<dyn Scanner + Send + Sync>,
@@ -26,32 +43,41 @@ pub fn on_pick_library(
     pick_state: Arc<PickState>,
     side_effects: Arc<dyn UiSideEffects>,
 ) {
-    let my_seq = pick_state.next() + 1;
-
     std::thread::spawn(move || {
         let Some(path) = picker.pick_folder() else {
             return;
         };
+        let my_seq = pick_state.next() + 1;
 
-        let (oks, errs): (Vec<_>, Vec<_>) = scanner.scan(&path).partition(Result::is_ok);
-        let tracks: Vec<_> = oks.into_iter().map(Result::unwrap).collect();
-        let first_err = errs.into_iter().filter_map(Result::err).next();
+        let progress = |files_seen: usize| {
+            let (state, fx) = (pick_state.clone(), side_effects.clone());
+            dispatcher.dispatch(Box::new(move || {
+                if state.current() == my_seq {
+                    fx.scan_progress(files_seen);
+                }
+            }));
+        };
 
-        let pick_state_for_closure = pick_state.clone();
-        let side_effects_for_closure = side_effects.clone();
-        let path_for_closure = path.clone();
+        progress(0);
+        let (mut tracks, skipped, first_err) = scanner
+            .scan(&path)
+            .enumerate()
+            .inspect(|(i, _)| {
+                if (i + 1) % PROGRESS_EVERY == 0 {
+                    progress(i + 1);
+                }
+            })
+            .map(|(_, item)| item)
+            .fold((Vec::new(), 0, None), tally);
+        sort_tracks(&mut tracks);
 
         dispatcher.dispatch(Box::new(move || {
-            if pick_state_for_closure.current() != my_seq {
+            if pick_state.current() != my_seq {
                 return;
             }
-            match first_err {
-                Some(e) => {
-                    side_effects_for_closure.set_banner(format!("Library scan failed: {e}"));
-                }
-                None => {
-                    side_effects_for_closure.apply_library(path_for_closure, tracks, 0);
-                }
+            match (tracks.is_empty(), first_err) {
+                (true, Some(e)) => side_effects.set_banner(format!("Library scan failed: {e}")),
+                _ => side_effects.apply_library(path, tracks, skipped),
             }
         }));
     });
