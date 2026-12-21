@@ -26,10 +26,10 @@ impl PlayerHandle {
         send(&self.tx, Command::Play(track_id))
     }
     pub fn play_list(&self, tracks: Vec<TrackId>, start: usize) -> Result<(), HandleError> {
-        todo!("green: {tracks:?} {start}")
+        send(&self.tx, Command::PlayList { tracks, start })
     }
     pub fn set_upcoming(&self, upcoming: Vec<TrackId>) -> Result<(), HandleError> {
-        todo!("green: {upcoming:?}")
+        send(&self.tx, Command::SetUpcoming(upcoming))
     }
     pub fn pause(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Pause)

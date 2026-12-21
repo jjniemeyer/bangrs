@@ -36,8 +36,8 @@ pub type ActivationHandler = Box<dyn Fn(i32) + Send + Sync>;
 /// Construct the selection-changed and track-activated closures.
 ///
 /// The returned `selection_handler` is a no-op for audio purposes — selection
-/// alone never plays. The `activation_handler` reads `track_ids[idx]` and
-/// emits `Command::Play(track_id)` via the sink. Negative or out-of-bounds
+/// alone never plays. The `activation_handler` sends `track_ids` as a
+/// `Command::PlayList` starting at `idx`. Negative or out-of-bounds
 /// indices are silently dropped (defensive — Slint can fire activation
 /// during a `set_tracks` rebind).
 pub fn wire_handlers(
@@ -47,13 +47,13 @@ pub fn wire_handlers(
     let selection: SelectionHandler = Box::new(|_idx: i32| {});
 
     let activation: ActivationHandler = Box::new(move |idx: i32| {
-        if idx < 0 {
-            return;
+        let start = usize::try_from(idx).ok().filter(|&i| i < track_ids.len());
+        if let Some(start) = start {
+            let _ = sink.send(Command::PlayList {
+                tracks: track_ids.to_vec(),
+                start,
+            });
         }
-        let Some(track_id) = track_ids.get(idx as usize).copied() else {
-            return;
-        };
-        let _ = sink.send(Command::Play(track_id));
     });
 
     (selection, activation)

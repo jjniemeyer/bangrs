@@ -85,16 +85,31 @@ impl MainSideEffects {
     /// Play on a listed row. Paused on the row the list started at, it
     /// resumes. Otherwise it plays the listed tracks from `row` on.
     pub fn play_from(&self, row: i32) {
+        let vm = self.vm.lock().unwrap().clone();
+        if vm.play_resumes() {
+            let _ = self.link.lock().unwrap().handle.resume();
+            return;
+        }
         self.handlers
             .lock()
             .unwrap()
             .iter()
             .for_each(|(_, activate)| activate(row));
+        if let Ok(start) = usize::try_from(row) {
+            let ids: Vec<TrackId> = vm.tracks.iter().map(|r| r.id).collect();
+            *self.vm.lock().unwrap() = vm.start_list(&ids, start);
+        }
     }
 
     /// After a format switch: the playing track finishes, then its album
     /// goes on in the new format. Sends nothing when nothing plays.
-    pub fn send_upcoming(&self) {}
+    pub fn send_upcoming(&self) {
+        let vm = self.vm.lock().unwrap().clone();
+        if let Some(upcoming) = vm.upcoming() {
+            *self.vm.lock().unwrap() = vm.set_upcoming(&upcoming);
+            let _ = self.link.lock().unwrap().handle.set_upcoming(upcoming);
+        }
+    }
 
     /// Point Play at the listed tracks and copy the browser into the
     /// window. Called without the view model locked, since Slint may call
