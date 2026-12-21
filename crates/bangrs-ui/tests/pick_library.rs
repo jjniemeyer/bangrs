@@ -6,8 +6,9 @@ use bangrs_ui::pick_state::PickState;
 use bangrs_ui::picker::FolderPicker;
 use bangrs_ui::side_effects::UiSideEffects;
 use camino::Utf8PathBuf;
+use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -58,8 +59,9 @@ struct RecordingSideEffects {
 
 #[derive(Default)]
 struct RecordingState {
-    applied: Vec<(PathBuf, Vec<Track>)>,
+    applied: Vec<(PathBuf, Vec<Track>, usize)>,
     banners: Vec<String>,
+    progress: Vec<usize>,
 }
 
 impl RecordingSideEffects {
@@ -69,8 +71,16 @@ impl RecordingSideEffects {
             .unwrap()
             .applied
             .iter()
-            .map(|(p, _)| p.clone())
+            .map(|(p, _, _)| p.clone())
             .collect()
+    }
+
+    fn applied(&self) -> Vec<(PathBuf, Vec<Track>, usize)> {
+        self.inner.lock().unwrap().applied.clone()
+    }
+
+    fn progress(&self) -> Vec<usize> {
+        self.inner.lock().unwrap().progress.clone()
     }
 
     fn banners(&self) -> Vec<String> {
@@ -79,14 +89,74 @@ impl RecordingSideEffects {
 }
 
 impl UiSideEffects for RecordingSideEffects {
-    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, _skipped: usize) {
-        self.inner.lock().unwrap().applied.push((path, tracks));
+    fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize) {
+        self.inner
+            .lock()
+            .unwrap()
+            .applied
+            .push((path, tracks, skipped));
     }
-
-    fn scan_progress(&self, _files_seen: usize) {}
 
     fn set_banner(&self, message: String) {
         self.inner.lock().unwrap().banners.push(message);
+    }
+
+    fn scan_progress(&self, files_seen: usize) {
+        self.inner.lock().unwrap().progress.push(files_seen);
+    }
+}
+
+/// A scanner that announces when its scan starts, then waits for `go`
+/// before yielding its items. Replaces sleep-based timing.
+struct WaitingScanner {
+    started: Mutex<mpsc::Sender<()>>,
+    go: Mutex<mpsc::Receiver<()>>,
+    items: Vec<Track>,
+}
+
+/// The scanner, a receiver that fires when the scan starts, and the
+/// sender that releases it.
+fn waiting_scanner(
+    items: Vec<Track>,
+) -> (Arc<WaitingScanner>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    let scanner = Arc::new(WaitingScanner {
+        started: Mutex::new(started_tx),
+        go: Mutex::new(go_rx),
+        items,
+    });
+    (scanner, started_rx, go_tx)
+}
+
+impl Scanner for WaitingScanner {
+    fn scan<'a>(&'a self, _root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
+        self.started.lock().unwrap().send(()).unwrap();
+        self.go.lock().unwrap().recv().unwrap();
+        Box::new(self.items.iter().cloned().map(Ok))
+    }
+}
+
+const WAIT: Duration = Duration::from_secs(5);
+
+/// Block until the dispatcher holds `n` queued closures.
+fn wait_for_dispatches(dispatcher: &SpyDispatcher, n: usize) {
+    let start = Instant::now();
+    while dispatcher.dispatched_count() < n {
+        assert!(
+            start.elapsed() < WAIT,
+            "timed out waiting for {n} dispatches"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn track_at(id: u64, dir: &str, disc: u32, n: u32) -> Track {
+    Track {
+        path: Utf8PathBuf::from(format!("{dir}/{id}.flac")),
+        disc: Some(disc),
+        track_number: Some(n),
+        ..track(id, "t")
     }
 }
 
@@ -186,49 +256,6 @@ fn cancel_is_noop() {
 }
 
 #[test]
-fn superseded_pick_dropped() {
-    let picker_slow =
-        FakeFolderPicker::new(Some("/library1".into())).with_sleep(Duration::from_millis(200));
-    let picker_fast = FakeFolderPicker::new(Some("/library2".into()));
-    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner { items: vec![] });
-    let dispatcher = Arc::new(SpyDispatcher::default());
-    let pick_state = Arc::new(PickState::new());
-    let side_effects = Arc::new(RecordingSideEffects::default());
-    let side_effects_dyn: Arc<dyn UiSideEffects> = side_effects.clone();
-
-    // First pick (slow): worker runs picker, sleeps 200 ms, then dispatches.
-    on_pick_library(
-        picker_slow,
-        scanner.clone(),
-        dispatcher.clone(),
-        pick_state.clone(),
-        side_effects_dyn.clone(),
-    );
-    // Brief gap, then second pick (fast). This bumps pick_state.next() to 2.
-    std::thread::sleep(Duration::from_millis(20));
-    on_pick_library(
-        picker_fast,
-        scanner,
-        dispatcher.clone(),
-        pick_state,
-        side_effects_dyn,
-    );
-    // Wait for both workers to finish dispatching.
-    std::thread::sleep(Duration::from_millis(300));
-    dispatcher.flush();
-
-    // Both workers dispatched (count == 2 before flush), but only one
-    // apply_library landed: the second pick (with seq == 1, matching current).
-    let paths = side_effects.applied_paths();
-    assert_eq!(
-        paths.len(),
-        1,
-        "exactly one apply_library should land; got {paths:?}"
-    );
-    assert_eq!(paths[0], PathBuf::from("/library2"));
-}
-
-#[test]
 fn scan_error_routes_to_banner() {
     let picker = FakeFolderPicker::new(Some("/lib".into()));
     let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner {
@@ -262,7 +289,7 @@ fn scan_error_routes_to_banner() {
     );
     assert!(
         side_effects.applied_paths().is_empty(),
-        "scan error must NOT call apply_library (don't show a partial library)"
+        "a scan where every file failed must NOT call apply_library"
     );
 }
 
@@ -290,4 +317,196 @@ fn successful_scan_calls_apply_library() {
     let applied = side_effects.applied_paths();
     assert_eq!(applied, vec![PathBuf::from("/lib")]);
     assert!(side_effects.banners().is_empty());
+}
+
+#[test]
+fn partial_scan_applies_tracks_and_reports_skipped() {
+    let picker = FakeFolderPicker::new(Some("/lib".into()));
+    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner {
+        items: vec![
+            Ok(track(1, "Alpha")),
+            Err(ScanError::UnsupportedFormat("junk".into())),
+            Ok(track(2, "Beta")),
+        ],
+    });
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        picker,
+        scanner,
+        dispatcher.clone(),
+        Arc::new(PickState::new()),
+        side_effects.clone(),
+    );
+    wait_for_dispatches(&dispatcher, 2);
+    dispatcher.flush();
+
+    let applied = side_effects.applied();
+    assert_eq!(applied.len(), 1, "exactly one apply_library");
+    assert_eq!(applied[0].1.len(), 2, "both readable tracks are loaded");
+    assert_eq!(applied[0].2, 1, "one file reported as skipped");
+    assert!(
+        side_effects.banners().is_empty(),
+        "no banner on partial success"
+    );
+}
+
+#[test]
+fn empty_folder_applies_empty_library() {
+    let picker = FakeFolderPicker::new(Some("/lib".into()));
+    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner { items: vec![] });
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        picker,
+        scanner,
+        dispatcher.clone(),
+        Arc::new(PickState::new()),
+        side_effects.clone(),
+    );
+    wait_for_dispatches(&dispatcher, 2);
+    dispatcher.flush();
+
+    let applied = side_effects.applied();
+    assert_eq!(applied.len(), 1);
+    assert!(applied[0].1.is_empty());
+    assert_eq!(applied[0].2, 0);
+}
+
+#[test]
+fn tracks_arrive_sorted() {
+    let picker = FakeFolderPicker::new(Some("/lib".into()));
+    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner {
+        items: vec![
+            Ok(track_at(1, "/lib/b", 1, 1)),
+            Ok(track_at(2, "/lib/a", 2, 1)),
+            Ok(track_at(3, "/lib/a", 1, 2)),
+            Ok(track_at(4, "/lib/a", 1, 1)),
+        ],
+    });
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        picker,
+        scanner,
+        dispatcher.clone(),
+        Arc::new(PickState::new()),
+        side_effects.clone(),
+    );
+    wait_for_dispatches(&dispatcher, 2);
+    dispatcher.flush();
+
+    let ids: Vec<u64> = side_effects.applied()[0].1.iter().map(|t| t.id.0).collect();
+    assert_eq!(ids, vec![4, 3, 2, 1]);
+}
+
+#[test]
+fn progress_starts_at_zero_and_steps_by_250() {
+    let picker = FakeFolderPicker::new(Some("/lib".into()));
+    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FakeScanner {
+        items: (0..600).map(|i| Ok(track(i, "t"))).collect(),
+    });
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        picker,
+        scanner,
+        dispatcher.clone(),
+        Arc::new(PickState::new()),
+        side_effects.clone(),
+    );
+    // Progress 0, 250 and 500, then the result.
+    wait_for_dispatches(&dispatcher, 4);
+    dispatcher.flush();
+
+    assert_eq!(side_effects.progress(), vec![0, 250, 500]);
+    assert_eq!(side_effects.applied().len(), 1);
+}
+
+#[test]
+fn cancel_during_scan_keeps_running_scan() {
+    let (scanner_a, started_a, go_a) = waiting_scanner(vec![track(1, "a")]);
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let pick_state = Arc::new(PickState::new());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        FakeFolderPicker::new(Some("/a".into())),
+        scanner_a.clone(),
+        dispatcher.clone(),
+        pick_state.clone(),
+        side_effects.clone(),
+    );
+    started_a.recv_timeout(WAIT).unwrap();
+
+    // The user opens the picker again and cancels it.
+    on_pick_library(
+        FakeFolderPicker::new(None),
+        scanner_a,
+        dispatcher.clone(),
+        pick_state,
+        side_effects.clone(),
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    go_a.send(()).unwrap();
+    // Progress 0, then A's result.
+    wait_for_dispatches(&dispatcher, 2);
+    dispatcher.flush();
+
+    assert_eq!(side_effects.applied_paths(), vec![PathBuf::from("/a")]);
+}
+
+/// Picks A then B, where A's folder is chosen first and its scan waits.
+/// A holds 250 tracks, so it would report progress 0 and 250; B holds one
+/// and reports 0. Returns once both workers have dispatched everything.
+fn pick_a_then_b() -> Arc<RecordingSideEffects> {
+    let (scanner_a, started_a, go_a) = waiting_scanner((1..=250).map(|i| track(i, "a")).collect());
+    let (scanner_b, started_b, go_b) = waiting_scanner(vec![track(1000, "b")]);
+    let dispatcher = Arc::new(SpyDispatcher::default());
+    let pick_state = Arc::new(PickState::new());
+    let side_effects = Arc::new(RecordingSideEffects::default());
+
+    on_pick_library(
+        FakeFolderPicker::new(Some("/a".into())),
+        scanner_a,
+        dispatcher.clone(),
+        pick_state.clone(),
+        side_effects.clone(),
+    );
+    started_a.recv_timeout(WAIT).unwrap();
+    on_pick_library(
+        FakeFolderPicker::new(Some("/b".into())),
+        scanner_b,
+        dispatcher.clone(),
+        pick_state,
+        side_effects.clone(),
+    );
+    started_b.recv_timeout(WAIT).unwrap();
+
+    go_a.send(()).unwrap();
+    go_b.send(()).unwrap();
+    // A: progress 0 and 250, then its result. B: progress 0, then its result.
+    wait_for_dispatches(&dispatcher, 5);
+    dispatcher.flush();
+    side_effects
+}
+
+#[test]
+fn later_chosen_folder_wins() {
+    let side_effects = pick_a_then_b();
+    assert_eq!(side_effects.applied_paths(), vec![PathBuf::from("/b")]);
+}
+
+#[test]
+fn superseded_scan_progress_dropped() {
+    let side_effects = pick_a_then_b();
+    assert_eq!(
+        side_effects.progress(),
+        vec![0],
+        "only B's progress reaches the UI, not A's 0 or 250"
+    );
 }
