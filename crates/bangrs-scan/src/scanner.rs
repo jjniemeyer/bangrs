@@ -60,16 +60,25 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
         sample_rate: props.sample_rate().unwrap_or(0),
         channels: props.channels().map(u16::from).unwrap_or(0),
         replay_gain_db: None,
-        disc: None,
-        track_number: None,
+        disc: tag.and_then(|t| t.disk()),
+        track_number: tag.and_then(|t| t.track()),
     })
+}
+
+/// macOS metadata: AppleDouble `._*` files and `__MACOSX` folders. They
+/// carry an audio extension but no audio, so they are never opened.
+fn is_junk(e: &walkdir::DirEntry) -> bool {
+    let name = e.file_name().to_string_lossy();
+    name.starts_with("._") || (e.file_type().is_dir() && name == "__MACOSX")
 }
 
 impl Scanner for FilesystemScanner {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
         let counter = &self.counter;
         let iter = walkdir::WalkDir::new(root)
+            .sort_by_file_name()
             .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !is_junk(e))
             .filter_map(|entry_res| match entry_res {
                 Ok(e) if e.file_type().is_file() => Some(e),
                 _ => None,
