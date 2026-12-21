@@ -4,7 +4,7 @@
 #![cfg(debug_assertions)]
 
 use bangrs_audio::Command;
-use bangrs_core::{AudioFormat, Track, TrackId, ViewModel};
+use bangrs_core::{AudioFormat, Event, Track, TrackId, ViewModel};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
 use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
 use i_slint_backend_testing::ElementHandle;
@@ -132,12 +132,13 @@ impl Harness {
         self.commands.try_iter().collect()
     }
 
-    /// Ids of every `Command::Play` sent since the last call.
+    /// The first track of every play command sent since the last call.
     fn plays(&self) -> Vec<u64> {
         self.sent()
             .into_iter()
             .filter_map(|c| match c {
                 Command::Play(TrackId(id)) => Some(id),
+                Command::PlayList { tracks, start } => tracks.get(start).map(|t| t.0),
                 _ => None,
             })
             .collect()
@@ -177,6 +178,26 @@ impl Harness {
 
     fn back_enabled(&self) -> Option<bool> {
         self.find("Back")[0].accessible_enabled()
+    }
+
+    /// Apply an engine event, as the timer in `main.rs` does.
+    fn event(&self, ev: Event) {
+        let vm = self.fx.vm.lock().unwrap().clone().apply(&ev);
+        bangrs_ui::bind(&self.window, &vm);
+        *self.fx.vm.lock().unwrap() = vm;
+    }
+
+    /// Load the two-format album, start its Vorbis track 1, and report it
+    /// as playing.
+    fn play_vorbis(&self) {
+        self.fx.apply_library("/m".into(), two_formats(), 0);
+        self.click("X");
+        self.click("A — v1");
+        self.click("Play");
+        self.event(Event::PlaybackStarted {
+            track_id: TrackId(23),
+        });
+        self.sent();
     }
 
     fn load_shelf(&self) {
@@ -348,7 +369,8 @@ fn paused_play_without_highlight_resumes() {
     h.click("Play");
     let sent = h.sent();
     assert!(sent.contains(&Command::Resume), "sent {sent:?}");
-    assert!(!sent.iter().any(|c| matches!(c, Command::Play(_))));
+    let plays = |c: &Command| matches!(c, Command::Play(_) | Command::PlayList { .. });
+    assert!(!sent.iter().any(plays));
 }
 
 // ----- Slice C: formats -----
@@ -389,4 +411,91 @@ fn choosing_a_format_switches_the_album() {
     h.click("A — m2");
     h.click("Play");
     assert_eq!(h.plays(), vec![22]);
+}
+
+// ----- Slice D: playing an album -----
+
+fn ids(raw: &[u64]) -> Vec<TrackId> {
+    raw.iter().copied().map(TrackId).collect()
+}
+
+#[test]
+fn play_sends_play_list_of_the_shown_tracks() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.click("Cream");
+    h.click("Gears");
+    h.click("Cream — g2");
+    h.click("Play");
+    assert_eq!(
+        h.sent(),
+        [Command::PlayList {
+            tracks: ids(&[2, 3]),
+            start: 1,
+        }]
+    );
+}
+
+#[test]
+fn play_while_paused_resumes() {
+    // The list has moved on to v2 while v1, where it started, is selected.
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::PlaybackStarted {
+        track_id: TrackId(24),
+    });
+    h.event(Event::PlaybackPaused);
+    h.click("Play");
+    assert_eq!(h.sent(), [Command::Resume]);
+}
+
+#[test]
+fn another_row_while_paused_starts_there() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::PlaybackPaused);
+    h.click("A — v3");
+    h.click("Play");
+    assert_eq!(h.plays(), vec![25]);
+}
+
+#[test]
+fn format_switch_while_playing_sends_set_upcoming() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.window.invoke_format_chosen("MP3".into());
+    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[22]))]);
+    h.window.invoke_format_chosen("Vorbis".into());
+    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[24, 25]))]);
+}
+
+#[test]
+fn format_switch_while_stopped_sends_nothing() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::PlaybackStopped);
+    h.window.invoke_format_chosen("MP3".into());
+    assert_eq!(h.sent(), Vec::<Command>::new());
+}
+
+#[test]
+fn every_track_failing_shows_the_all_failed_banner() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.click("Cream");
+    h.click("Gears");
+    h.click("Cream — g1");
+    h.click("Play");
+    [(2, "bad"), (3, "gone")]
+        .into_iter()
+        .for_each(|(id, reason)| {
+            h.event(Event::TrackFailed {
+                track_id: TrackId(id),
+                reason: reason.into(),
+            })
+        });
+    assert_eq!(
+        h.window.get_error_banner(),
+        "All 2 tracks failed. Last: gone"
+    );
 }

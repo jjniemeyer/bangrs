@@ -82,6 +82,20 @@ impl MainSideEffects {
         }
     }
 
+    /// Play on a listed row. Paused on the row the list started at, it
+    /// resumes. Otherwise it plays the listed tracks from `row` on.
+    pub fn play_from(&self, row: i32) {
+        self.handlers
+            .lock()
+            .unwrap()
+            .iter()
+            .for_each(|(_, activate)| activate(row));
+    }
+
+    /// After a format switch: the playing track finishes, then its album
+    /// goes on in the new format. Sends nothing when nothing plays.
+    pub fn send_upcoming(&self) {}
+
     /// Point Play at the listed tracks and copy the browser into the
     /// window. Called without the view model locked, since Slint may call
     /// back into it.

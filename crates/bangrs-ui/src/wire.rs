@@ -14,13 +14,7 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
     window.on_selection_changed(move |row| f.navigate(Step::Select(row)));
 
     let f = fx.clone();
-    window.on_track_activated(move |row| {
-        f.handlers
-            .lock()
-            .unwrap()
-            .iter()
-            .for_each(|(_, activate)| activate(row));
-    });
+    window.on_track_activated(move |row| f.play_from(row));
 
     // The window calls this only when its list has no highlight, so it
     // never starts a track: it resumes a paused one.
@@ -56,5 +50,6 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
 
     window.on_format_chosen(move |label| {
         fx.navigate(Step::Format(label.to_string()));
+        fx.send_upcoming();
     });
 }
