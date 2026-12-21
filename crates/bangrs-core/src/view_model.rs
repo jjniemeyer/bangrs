@@ -227,4 +227,14 @@ mod tests {
         assert_eq!(vm.error_banner, None);
         assert_eq!(vm.tracks.len(), 1);
     }
+
+    #[test]
+    fn scan_summary_without_skips() {
+        assert_eq!(scan_summary(3, 0), "3 tracks");
+    }
+
+    #[test]
+    fn scan_summary_with_skips() {
+        assert_eq!(scan_summary(3, 2), "3 tracks, 2 files skipped");
+    }
 }

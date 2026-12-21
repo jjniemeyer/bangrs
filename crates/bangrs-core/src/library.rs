@@ -112,4 +112,71 @@ mod tests {
         assert!(lib.is_empty());
         assert_eq!(lib.len(), 0);
     }
+
+    fn numbered(id: u64, dir: &str, disc: Option<u32>, n: Option<u32>) -> Track {
+        Track {
+            path: format!("{dir}/{id}.ogg").into(),
+            disc,
+            track_number: n,
+            ..sample_track(id, "t")
+        }
+    }
+
+    fn ids(tracks: &[Track]) -> Vec<u64> {
+        tracks.iter().map(|t| t.id.0).collect()
+    }
+
+    #[test]
+    fn sort_groups_by_folder() {
+        let mut t = vec![
+            numbered(1, "/x/B", None, Some(1)),
+            numbered(2, "/x/A", None, Some(1)),
+            numbered(3, "/x/B", None, Some(2)),
+            numbered(4, "/x/A", None, Some(2)),
+        ];
+        sort_tracks(&mut t);
+        assert_eq!(ids(&t), vec![2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn sort_orders_disc_then_track() {
+        let mut t = vec![
+            numbered(1, "/x", Some(2), Some(1)),
+            numbered(2, "/x", Some(1), Some(2)),
+            numbered(3, "/x", Some(1), Some(1)),
+        ];
+        sort_tracks(&mut t);
+        assert_eq!(ids(&t), vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn missing_disc_counts_as_disc_one() {
+        let mut t = vec![
+            numbered(1, "/x", Some(2), Some(1)),
+            numbered(2, "/x", None, Some(5)),
+        ];
+        sort_tracks(&mut t);
+        assert_eq!(ids(&t), vec![2, 1]);
+    }
+
+    #[test]
+    fn missing_track_number_sorts_last() {
+        let mut t = vec![
+            numbered(1, "/x", Some(1), None),
+            numbered(2, "/x", Some(1), Some(99)),
+        ];
+        sort_tracks(&mut t);
+        assert_eq!(ids(&t), vec![2, 1]);
+    }
+
+    #[test]
+    fn sort_is_stable_for_ties() {
+        let mut t = vec![
+            numbered(3, "/x", None, None),
+            numbered(1, "/x", None, None),
+            numbered(2, "/x", None, None),
+        ];
+        sort_tracks(&mut t);
+        assert_eq!(ids(&t), vec![3, 1, 2]);
+    }
 }
