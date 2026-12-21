@@ -1,5 +1,6 @@
 use crate::command::Command;
-use crate::negotiate::{SampleFormat, negotiate_config};
+use crate::error::AudioError;
+use crate::negotiate::{ConfigRange, SampleFormat, negotiate_config};
 use crate::output::{CpalOutput, Output, collect_supported_configs};
 use bangrs_core::{Event, Library, Track, TrackId};
 use crossbeam_channel::Sender;
@@ -92,7 +93,9 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 return DecodeStep::EndOfStream;
             }
-            Err(SymphoniaError::ResetRequired) => return DecodeStep::EndOfStream,
+            Err(SymphoniaError::ResetRequired) => {
+                return DecodeStep::EndOfStream;
+            }
             Err(e) => return DecodeStep::Failed(e.to_string()),
         }
     };
@@ -287,6 +290,9 @@ impl AudioEngine for CpalEngine {
                 Ok(Command::Seek(_)) => {
                     // TODO: symphonia seek — no-op for now.
                 }
+                Ok(Command::PlayList { .. } | Command::SetUpcoming(_)) => {
+                    // green: handled by `run_with`
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -334,6 +340,51 @@ impl AudioEngine for CpalEngine {
             }
         }
     }
+}
+
+/// Where the engine plays to. `CpalDevice` opens the sound card. Tests
+/// pass a fake, so the engine loop runs without audio hardware.
+pub trait Device {
+    type Out: Output;
+    /// Open an output at `rate_hz`, or at the device default for `None`.
+    /// Whatever stream was open before is closed first.
+    fn open(&mut self, rate_hz: Option<u32>) -> Result<Self::Out, AudioError>;
+    /// The configurations the device supports, for `negotiate_config`.
+    fn supported(&self) -> Result<Vec<ConfigRange>, AudioError>;
+}
+
+/// The default sound card through cpal. It holds the open stream, which
+/// is `!Send`, so it is built on the engine thread.
+#[derive(Default)]
+pub struct CpalDevice {
+    stream: Option<cpal::Stream>,
+}
+
+impl Device for CpalDevice {
+    type Out = CpalOutput;
+    fn open(&mut self, rate_hz: Option<u32>) -> Result<CpalOutput, AudioError> {
+        self.stream = None;
+        let (output, stream) = match rate_hz {
+            Some(rate) => CpalOutput::with_sample_rate(rate),
+            None => CpalOutput::new(),
+        }?;
+        self.stream = Some(stream);
+        Ok(output)
+    }
+    fn supported(&self) -> Result<Vec<ConfigRange>, AudioError> {
+        collect_supported_configs()
+    }
+}
+
+/// Runs the engine loop on `device`, playing lists of tracks.
+/// Stub: green moves `CpalEngine::run`'s loop here.
+pub fn run_with<D: Device>(
+    _device: D,
+    _library: Arc<Library>,
+    _rx: mpsc::Receiver<Command>,
+    _tx: Sender<Event>,
+    _position: Arc<AtomicU64>,
+) {
 }
 
 /// Records all commands received and echoes scripted events.

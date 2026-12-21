@@ -566,10 +566,12 @@ name = "bangrs-audio"
 version = "0.1.0"
 dependencies = [
  "bangrs-core",
+ "bangrs-scan",
  "cpal",
  "crossbeam-channel",
  "rtrb",
  "symphonia",
+ "tempfile",
  "thiserror 2.0.18",
  "tracing",
 ]

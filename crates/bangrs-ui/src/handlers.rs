@@ -18,6 +18,8 @@ impl CommandSink for crate::PlayerHandle {
     fn send(&self, cmd: Command) -> Result<(), HandleError> {
         match cmd {
             Command::Play(id) => self.play(id),
+            Command::PlayList { tracks, start } => self.play_list(tracks, start),
+            Command::SetUpcoming(upcoming) => self.set_upcoming(upcoming),
             Command::Pause => self.pause(),
             Command::Resume => self.resume(),
             Command::Stop => self.stop(),

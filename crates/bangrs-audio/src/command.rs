@@ -5,6 +5,16 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Play(TrackId),
+    /// Play `tracks` in order from index `start`, then stop. Replaces any
+    /// list in progress and starts at once. Ignored if `start` is out of
+    /// range.
+    PlayList {
+        tracks: Vec<TrackId>,
+        start: usize,
+    },
+    /// Replace every track after the current one. The current track and
+    /// the buffer are untouched. Ignored when nothing is playing.
+    SetUpcoming(Vec<TrackId>),
     Pause,
     Resume,
     Stop,

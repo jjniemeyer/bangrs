@@ -23,6 +23,12 @@ pub trait Output: Send {
 
     /// Whether the device is currently pulling samples from the ring.
     fn is_live(&self) -> bool;
+
+    /// The rate the stream was opened at, in Hz.
+    fn sample_rate(&self) -> u32;
+
+    /// Interleaved channels per frame.
+    fn channels(&self) -> u16;
 }
 
 /// Ring capacity in samples. Sized so the engine's refill target
@@ -331,6 +337,14 @@ impl Output for CpalOutput {
     fn is_live(&self) -> bool {
         self.live.load(Ordering::Acquire)
     }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
 }
 
 #[derive(Default)]
@@ -363,6 +377,15 @@ impl Output for FakeOutput {
 
     fn is_live(&self) -> bool {
         self.live
+    }
+
+    /// `FakeOutput` reports 48 kHz stereo.
+    fn sample_rate(&self) -> u32 {
+        48_000
+    }
+
+    fn channels(&self) -> u16 {
+        2
     }
 }
 

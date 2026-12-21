@@ -25,6 +25,12 @@ impl PlayerHandle {
     pub fn play(&self, track_id: TrackId) -> Result<(), HandleError> {
         send(&self.tx, Command::Play(track_id))
     }
+    pub fn play_list(&self, tracks: Vec<TrackId>, start: usize) -> Result<(), HandleError> {
+        todo!("green: {tracks:?} {start}")
+    }
+    pub fn set_upcoming(&self, upcoming: Vec<TrackId>) -> Result<(), HandleError> {
+        todo!("green: {upcoming:?}")
+    }
     pub fn pause(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Pause)
     }
@@ -100,5 +106,28 @@ mod tests {
         h.pause().unwrap();
         // Second send fills the queue; third must fail with QueueFull
         assert_eq!(h.pause().err(), Some(HandleError::QueueFull));
+    }
+
+    #[test]
+    fn play_list_sends_play_list_command() {
+        let (h, rx) = fresh_handle();
+        h.play_list(vec![TrackId(1), TrackId(2)], 1).unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::PlayList {
+                tracks: vec![TrackId(1), TrackId(2)],
+                start: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn set_upcoming_sends_set_upcoming_command() {
+        let (h, rx) = fresh_handle();
+        h.set_upcoming(vec![TrackId(7)]).unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Command::SetUpcoming(vec![TrackId(7)])
+        );
     }
 }
