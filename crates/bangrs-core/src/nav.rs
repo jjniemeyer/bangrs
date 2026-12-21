@@ -189,11 +189,18 @@ impl Nav {
     /// The track list: the open leaf's tracks, else the current level's
     /// own, in the preferred format.
     pub fn shown(&self, catalog: &Catalog) -> Vec<TrackId> {
-        self.level(catalog)
-            .map(|n| self.open.and_then(|i| n.children.get(i)).unwrap_or(n))
-            .and_then(|n| choose(&n.tracks, self.format))
+        self.source(catalog)
+            .and_then(|tracks| choose(tracks, self.format))
             .map(|(_, ids)| ids.to_vec())
             .unwrap_or_default()
+    }
+
+    /// Where the track list comes from, in every format: the open leaf,
+    /// else the current level.
+    pub fn source<'a>(&self, catalog: &'a Catalog) -> Option<&'a Formats> {
+        self.level(catalog)
+            .map(|n| self.open.and_then(|i| n.children.get(i)).unwrap_or(n))
+            .map(|n| &n.tracks)
     }
 
     /// The open leaf's row in the entry list, or -1.

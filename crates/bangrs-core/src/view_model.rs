@@ -1,6 +1,8 @@
+use crate::browse::Formats;
 use crate::event::Event;
 use crate::library::{Library, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
+use crate::play_order::ListTally;
 use camino::Utf8Path;
 use std::sync::Arc;
 
@@ -23,6 +25,16 @@ pub struct ViewModel {
     pub catalog: Arc<Catalog>,
     /// Where the browser is, and the selected track.
     pub nav: Nav,
+    /// The play list the UI last sent, followed through the events.
+    /// `None` when no list is playing.
+    pub list: Option<ListTally>,
+    /// The track the last list was started at.
+    pub started_at: Option<TrackId>,
+    /// The album or folder the last list came from, in every format, so a
+    /// format switch can find what follows.
+    pub playing_from: Formats,
+    /// The loaded library.
+    pub library: Arc<Library>,
 }
 
 impl ViewModel {
@@ -65,6 +77,25 @@ impl ViewModel {
         }
         self
     }
+    /// The UI sent `Command::PlayList { tracks, start }` with the shown
+    /// tracks.
+    pub fn start_list(self, _tracks: &[TrackId], _start: usize) -> Self {
+        self
+    }
+    /// Whether Play on the selected row resumes instead of starting it:
+    /// playback is paused and the row is the one the list started at.
+    pub fn play_resumes(&self) -> bool {
+        false
+    }
+    /// What follows the playing track in the preferred format. `None` when
+    /// nothing plays, or the playing track isn't in the loaded library.
+    pub fn upcoming(&self) -> Option<Vec<TrackId>> {
+        None
+    }
+    /// The UI sent `Command::SetUpcoming(upcoming)`.
+    pub fn set_upcoming(self, _upcoming: &[TrackId]) -> Self {
+        self
+    }
     /// A new library under `root`: the browser starts again at the root of
     /// the current view, in the library's most common format, with nothing
     /// selected.
@@ -79,6 +110,7 @@ impl ViewModel {
             error_banner: None,
             catalog,
             nav,
+            library: lib,
             ..self
         }
     }
@@ -282,5 +314,50 @@ mod tests {
     #[test]
     fn scan_summary_with_skips() {
         assert_eq!(scan_summary(3, 2), "3 tracks, 2 files skipped");
+    }
+
+    fn failed(id: u64, reason: &str) -> Event {
+        Event::TrackFailed {
+            track_id: TrackId(id),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn every_track_of_a_list_failing_sets_the_all_failed_banner() {
+        let ids = [TrackId(1), TrackId(2)];
+        let vm = ViewModel::default()
+            .start_list(&ids, 0)
+            .apply(&failed(1, "a"))
+            .apply(&failed(2, "gone"));
+        assert_eq!(
+            vm.error_banner.as_deref(),
+            Some("All 2 tracks failed. Last: gone")
+        );
+        assert_eq!(vm.list, None);
+    }
+
+    #[test]
+    fn failure_without_a_list_keeps_the_plain_banner() {
+        let vm = ViewModel::default()
+            .apply(&failed(1, "a"))
+            .apply(&failed(2, "gone"));
+        assert_eq!(vm.error_banner.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn set_upcoming_ends_the_list_after_the_current_track() {
+        let ids = [TrackId(1), TrackId(2)];
+        let vm = ViewModel::default()
+            .start_list(&ids, 0)
+            .apply(&Event::PlaybackStarted {
+                track_id: TrackId(1),
+            })
+            .set_upcoming(&[]);
+        assert!(vm.list.is_some(), "the list is still going");
+        let vm = vm.apply(&Event::TrackEnded {
+            track_id: TrackId(1),
+        });
+        assert_eq!(vm.list, None);
     }
 }

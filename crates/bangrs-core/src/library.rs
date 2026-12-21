@@ -67,7 +67,7 @@ impl From<&Track> for TrackRow {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Library {
     tracks: Vec<Track>,
     by_id: HashMap<TrackId, usize>,
