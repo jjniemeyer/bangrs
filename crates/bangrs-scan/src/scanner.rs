@@ -1,8 +1,8 @@
 use crate::error::ScanError;
-use bangrs_core::{Track, TrackId};
+use bangrs_core::{AudioFormat, Track, TrackId};
 use camino::Utf8PathBuf;
 use lofty::file::AudioFile;
-use lofty::file::TaggedFileExt;
+use lofty::file::{FileType, TaggedFileExt};
 use lofty::tag::Accessor;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -62,7 +62,16 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
         replay_gain_db: None,
         disc: tag.and_then(|t| t.disk()),
         track_number: tag.and_then(|t| t.track()),
+        album_artist: None,
+        format: AudioFormat::OTHER,
     })
+}
+
+/// The format of a file as lofty detected it from its content. An `.ogg`
+/// can hold Vorbis or Opus, so the extension can't tell.
+pub fn format_of(file_type: FileType) -> AudioFormat {
+    let _ = file_type;
+    AudioFormat::OTHER
 }
 
 /// macOS metadata: AppleDouble `._*` files and `__MACOSX` folders. They

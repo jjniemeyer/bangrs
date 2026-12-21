@@ -93,6 +93,8 @@ mod tests {
             replay_gain_db: None,
             disc: None,
             track_number: None,
+            album_artist: None,
+            format: crate::library::AudioFormat::MP3,
         }
     }
 

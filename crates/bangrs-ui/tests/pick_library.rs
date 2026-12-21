@@ -1,4 +1,4 @@
-use bangrs_core::{Track, TrackId};
+use bangrs_core::{AudioFormat, Track, TrackId};
 use bangrs_scan::{FakeScanner, ScanError, Scanner};
 use bangrs_ui::dispatcher::SpyDispatcher;
 use bangrs_ui::pick_handler::on_pick_library;
@@ -173,6 +173,8 @@ fn track(id: u64, title: &str) -> Track {
         replay_gain_db: None,
         disc: None,
         track_number: None,
+        album_artist: None,
+        format: AudioFormat::MP3,
     }
 }
 

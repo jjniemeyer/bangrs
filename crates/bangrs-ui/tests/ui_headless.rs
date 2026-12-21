@@ -4,7 +4,7 @@
 #![cfg(debug_assertions)]
 
 use bangrs_audio::Command;
-use bangrs_core::{Track, TrackId, ViewModel};
+use bangrs_core::{AudioFormat, Track, TrackId, ViewModel};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
 use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel};
@@ -28,6 +28,8 @@ fn tr(id: u64, title: &str) -> Track {
         replay_gain_db: None,
         disc: None,
         track_number: None,
+        album_artist: None,
+        format: AudioFormat::MP3,
     }
 }
 

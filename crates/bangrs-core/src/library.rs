@@ -21,6 +21,29 @@ pub struct Track {
     pub replay_gain_db: Option<f32>,
     pub disc: Option<u32>,
     pub track_number: Option<u32>,
+    pub album_artist: Option<String>,
+    pub format: AudioFormat,
+}
+
+/// How a file's audio is coded, read from the file's content rather than
+/// its extension. It wraps the label shown in the format box, and orders
+/// by that label, so ties between formats break the same way everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AudioFormat(&'static str);
+
+impl AudioFormat {
+    pub const MP3: Self = Self("MP3");
+    pub const VORBIS: Self = Self("Vorbis");
+    pub const OPUS: Self = Self("Opus");
+    pub const FLAC: Self = Self("FLAC");
+    pub const WAV: Self = Self("WAV");
+    /// Anything else the scanner reads, such as Speex in an `.ogg`.
+    pub const OTHER: Self = Self("Other");
+
+    /// The text shown in the format box.
+    pub fn label(self) -> &'static str {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +125,8 @@ mod tests {
             replay_gain_db: None,
             disc: None,
             track_number: None,
+            album_artist: None,
+            format: AudioFormat::MP3,
         }
     }
 
