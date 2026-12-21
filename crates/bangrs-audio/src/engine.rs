@@ -128,10 +128,12 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
         }
         output.write(&up);
     } else if src_channels == 2 && out_channels == 1 {
-        let mut down = Vec::with_capacity(frames);
-        for f in samples.chunks_exact(2) {
-            down.push((f[0] + f[1]) * 0.5);
-        }
+        let down: Vec<f32> = samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[l, r]| (l + r) * 0.5)
+            .collect();
         output.write(&down);
     } else {
         let mut mixed = Vec::with_capacity(frames * out_channels);
