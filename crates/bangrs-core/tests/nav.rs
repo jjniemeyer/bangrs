@@ -1,7 +1,7 @@
 //! The browser's drill-down navigation and selection, without a window.
 
 use bangrs_core::{
-    AudioFormat, BrowseMode, Catalog, Library, Nav, Step, Track, TrackId, ViewModel,
+    AudioFormat, BrowseMode, Catalog, Event, Library, Nav, Step, Track, TrackId, ViewModel,
 };
 use camino::Utf8Path;
 use std::sync::Arc;
@@ -166,7 +166,11 @@ fn switching_view_goes_to_its_root() {
 /// One album, two tracks in MP3 (1, 2) and three in Vorbis (3, 4, 5),
 /// side by side in one folder.
 fn two_formats() -> Catalog {
-    let tracks: Vec<Track> = (1..=5)
+    Catalog::new(&two_format_tracks(), Utf8Path::new("/m"))
+}
+
+fn two_format_tracks() -> Vec<Track> {
+    (1..=5)
         .map(|id| {
             let n = [1, 2, 1, 2, 3][id as usize - 1];
             let format = match id {
@@ -178,8 +182,7 @@ fn two_formats() -> Catalog {
                 ..t(id, "A", "A", "X", n)
             }
         })
-        .collect();
-    Catalog::new(&tracks, Utf8Path::new("/m"))
+        .collect()
 }
 
 #[test]
@@ -288,4 +291,51 @@ fn selected_row_follows_the_track_id() {
     assert_eq!(vm.selected_row(), -1, "not in Fresh");
     let vm = vm.navigate(Step::Open(1));
     assert_eq!(vm.selected_row(), 1, "back in Gears");
+}
+
+// ----- Playing -----
+
+/// The two-format album open, its first Vorbis track (3) selected,
+/// started and playing.
+fn playing() -> ViewModel {
+    let lib = Arc::new(Library::new(two_format_tracks()));
+    ViewModel::default()
+        .set_library(lib, Utf8Path::new("/m"))
+        .navigate(Step::Open(0))
+        .navigate(Step::Select(0))
+        .start_list(&ids(&[3, 4, 5]), 0)
+        .apply(&Event::PlaybackStarted {
+            track_id: TrackId(3),
+        })
+}
+
+#[test]
+fn upcoming_continues_the_album_in_the_new_format() {
+    let vm = playing().navigate(Step::Format("MP3".into()));
+    assert_eq!(vm.upcoming(), Some(ids(&[2])));
+}
+
+#[test]
+fn upcoming_comes_from_the_playing_album_not_the_open_one() {
+    let vm = playing()
+        .navigate(Step::Mode(BrowseMode::Artists))
+        .navigate(Step::Format("MP3".into()));
+    assert_eq!(row_ids(&vm), ids(&[]));
+    assert_eq!(vm.upcoming(), Some(ids(&[2])));
+}
+
+#[test]
+fn upcoming_is_none_when_stopped_or_after_a_swap() {
+    assert_eq!(playing().apply(&Event::PlaybackStopped).upcoming(), None);
+    let other = Arc::new(Library::new(vec![t(9, "B", "B", "Y", 1)]));
+    let vm = playing().set_library(other, Utf8Path::new("/m"));
+    assert_eq!(vm.upcoming(), None);
+}
+
+#[test]
+fn play_resumes_only_when_paused_on_the_started_row() {
+    assert!(!playing().play_resumes());
+    let paused = playing().apply(&Event::PlaybackPaused);
+    assert!(paused.play_resumes());
+    assert!(!paused.navigate(Step::Select(1)).play_resumes());
 }
