@@ -4,6 +4,7 @@ use crate::negotiate::{ConfigRange, SampleFormat, negotiate_config};
 use crate::output::{CpalOutput, Output, collect_supported_configs};
 use bangrs_core::{Event, Library, Track, TrackId};
 use crossbeam_channel::Sender;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::sync::mpsc;
 use std::sync::{
@@ -85,7 +86,7 @@ enum DecodeStep {
     Failed(String),
 }
 
-fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
+fn decode_one<O: Output>(active: &mut ActiveTrack, output: &mut O) -> DecodeStep {
     let packet = loop {
         match active.format.next_packet() {
             Ok(p) if p.track_id() == active.track_id => break p,
@@ -117,7 +118,7 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
     sample_buf.copy_interleaved_ref(decoded);
 
     let samples = sample_buf.samples();
-    let out_channels = output.channels as usize;
+    let out_channels = output.channels() as usize;
     let src_channels = spec.channels.count();
 
     if src_channels == out_channels {
@@ -154,191 +155,14 @@ fn decode_one(active: &mut ActiveTrack, output: &mut CpalOutput) -> DecodeStep {
 }
 
 impl AudioEngine for CpalEngine {
-    /// Runs the engine loop. Transport state is canonically the pair
-    /// (`active: Option<ActiveTrack>`, `paused: bool`) local to this loop:
-    ///   Stopped  = active.is_none()
-    ///   Playing  = active.is_some() && !paused
-    ///   Paused   = active.is_some() && paused
-    /// There is deliberately no "Loaded" state — `Command::Play` loads and
-    /// starts atomically. The UI-facing summary of this state is
-    /// `ViewModel::{is_playing, is_paused}`, derived from emitted `Event`s.
-    /// (A `Player` enum in bangrs-core once mirrored this; it was deleted as
-    /// unused duplication — see git history if a richer core-level state
-    /// machine is ever needed.)
     fn run(
         self,
-        mut library: Arc<Library>,
+        library: Arc<Library>,
         rx: mpsc::Receiver<Command>,
         tx: Sender<Event>,
         position: Arc<AtomicU64>,
     ) {
-        let (mut output, mut _stream) = match CpalOutput::new() {
-            Ok(pair) => pair,
-            Err(e) => {
-                let _ = tx.send(Event::FatalError(e.to_string()));
-                return;
-            }
-        };
-        let mut device_rate = output.sample_rate;
-
-        let mut active: Option<ActiveTrack> = None;
-        let mut paused = false;
-        let mut last_position_emit = Instant::now();
-
-        loop {
-            let poll_timeout = if active.is_some() && !paused {
-                Duration::from_millis(5)
-            } else {
-                Duration::from_millis(50)
-            };
-            match rx.recv_timeout(poll_timeout) {
-                Ok(Command::Shutdown) => break,
-                Ok(Command::SetLibrary(lib)) => {
-                    // The active track keeps playing; only the lookup table changes.
-                    library = lib;
-                }
-                Ok(Command::Play(id)) => {
-                    output.clear();
-                    position.store(0, Ordering::Relaxed);
-                    match library.get(id) {
-                        Some(track) => match open_track(track) {
-                            Ok(mut at) => {
-                                let supported = match collect_supported_configs() {
-                                    Ok(s) => s,
-                                    Err(e) => {
-                                        let _ = tx.send(Event::TrackFailed {
-                                            track_id: id,
-                                            reason: format!("device error: {e}"),
-                                        });
-                                        active = None;
-                                        continue;
-                                    }
-                                };
-                                match negotiate_config(
-                                    &supported,
-                                    at.sample_rate,
-                                    SampleFormat::F32,
-                                    2,
-                                ) {
-                                    Err(nmc) => {
-                                        let _ = tx.send(Event::TrackFailed {
-                                            track_id: id,
-                                            reason: nmc.to_string(),
-                                        });
-                                        active = None;
-                                    }
-                                    Ok(chosen) => {
-                                        if chosen.rate_hz != device_rate {
-                                            drop(_stream);
-                                            drop(output);
-                                            match CpalOutput::with_sample_rate(chosen.rate_hz) {
-                                                Ok((new_output, new_stream)) => {
-                                                    output = new_output;
-                                                    _stream = new_stream;
-                                                    device_rate = output.sample_rate;
-                                                }
-                                                Err(e) => {
-                                                    let _ =
-                                                        tx.send(Event::FatalError(e.to_string()));
-                                                    return;
-                                                }
-                                            }
-                                        }
-                                        at.frames_played = 0;
-                                        active = Some(at);
-                                        paused = false;
-                                        let _ = tx.send(Event::PlaybackStarted { track_id: id });
-                                    }
-                                }
-                            }
-                            Err(reason) => {
-                                let _ = tx.send(Event::TrackFailed {
-                                    track_id: id,
-                                    reason,
-                                });
-                                active = None;
-                            }
-                        },
-                        None => {
-                            let _ = tx.send(Event::TrackFailed {
-                                track_id: id,
-                                reason: "track not in library".into(),
-                            });
-                        }
-                    }
-                }
-                Ok(Command::Pause) => {
-                    if active.is_some() && !paused {
-                        paused = true;
-                        let _ = tx.send(Event::PlaybackPaused);
-                    }
-                }
-                Ok(Command::Resume) => {
-                    if active.is_some() && paused {
-                        paused = false;
-                        let _ = tx.send(Event::PlaybackResumed);
-                    }
-                }
-                Ok(Command::Stop) => {
-                    if active.take().is_some() {
-                        output.clear();
-                        paused = false;
-                        position.store(0, Ordering::Relaxed);
-                        let _ = tx.send(Event::PlaybackStopped);
-                    }
-                }
-                Ok(Command::Seek(_)) => {
-                    // TODO: symphonia seek — no-op for now.
-                }
-                Ok(Command::PlayList { .. } | Command::SetUpcoming(_)) => {
-                    // green: handled by `run_with`
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-
-            if let Some(at) = active.as_mut()
-                && !paused
-            {
-                // Target is sized by the *device* rate — the ring is drained at
-                // the rate the stream was opened with, not the file's rate.
-                let target_buffered =
-                    (output.sample_rate as usize) * (output.channels as usize) / 4; // ~250 ms
-                while output.buffered_samples() < target_buffered {
-                    match decode_one(at, &mut output) {
-                        DecodeStep::Wrote => {}
-                        DecodeStep::EndOfStream => {
-                            let _ = tx.send(Event::TrackEnded { track_id: at.id });
-                            active = None;
-                            break;
-                        }
-                        DecodeStep::Failed(reason) => {
-                            let _ = tx.send(Event::TrackFailed {
-                                track_id: at.id,
-                                reason,
-                            });
-                            active = None;
-                            break;
-                        }
-                    }
-                }
-
-                // Only now is it safe to let the device pull: the ring holds a
-                // real buffer, so the first callback cannot drain it dry.
-                if active.is_some() && !output.is_live() {
-                    output.start();
-                }
-
-                if let Some(at) = active.as_ref() {
-                    let ms = at.frames_played.saturating_mul(1000) / at.sample_rate.max(1) as u64;
-                    position.store(ms, Ordering::Relaxed);
-                    if last_position_emit.elapsed() >= Duration::from_millis(200) {
-                        let _ = tx.send(Event::PositionUpdate { ms });
-                        last_position_emit = Instant::now();
-                    }
-                }
-            }
-        }
+        run_with(CpalDevice::default(), library, rx, tx, position);
     }
 }
 
@@ -376,15 +200,224 @@ impl Device for CpalDevice {
     }
 }
 
-/// Runs the engine loop on `device`, playing lists of tracks.
-/// Stub: green moves `CpalEngine::run`'s loop here.
+/// Why a track in the list could not start.
+enum Skip {
+    /// This track can't play. Send `TrackFailed` and try the next one.
+    Track(String),
+    /// The device could not be reopened. Send `FatalError` and stop.
+    Fatal(AudioError),
+}
+
+/// Open `id` and make the output match its sample rate. A rate change
+/// lets the buffer play out first, so the previous track isn't cut.
+fn prepare<D: Device>(
+    device: &mut D,
+    output: &mut D::Out,
+    library: &Library,
+    id: TrackId,
+) -> Result<ActiveTrack, Skip> {
+    let track = library
+        .get(id)
+        .ok_or_else(|| Skip::Track("track not in library".into()))?;
+    let at = open_track(track).map_err(Skip::Track)?;
+    let supported = device
+        .supported()
+        .map_err(|e| Skip::Track(format!("device error: {e}")))?;
+    let chosen = negotiate_config(&supported, at.sample_rate, SampleFormat::F32, 2)
+        .map_err(|nmc| Skip::Track(nmc.to_string()))?;
+    if chosen.rate_hz != output.sample_rate() {
+        drain(output);
+        *output = device.open(Some(chosen.rate_hz)).map_err(Skip::Fatal)?;
+    }
+    Ok(at)
+}
+
+/// Wait, up to a second, for a live output to play what it holds.
+fn drain<O: Output>(output: &O) {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while output.is_live() && output.buffered_samples() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Take tracks off the front of `upcoming` until one starts. Sends
+/// `TrackFailed` for each that can't and `PlaybackStarted` for the one
+/// that does. `Ok(None)`: the list is over.
+fn open_next<D: Device>(
+    device: &mut D,
+    output: &mut D::Out,
+    library: &Library,
+    upcoming: &mut VecDeque<TrackId>,
+    tx: &Sender<Event>,
+) -> Result<Option<ActiveTrack>, AudioError> {
+    std::iter::from_fn(|| upcoming.pop_front())
+        .find_map(|id| match prepare(device, output, library, id) {
+            Ok(at) => {
+                let _ = tx.send(Event::PlaybackStarted { track_id: id });
+                Some(Ok(at))
+            }
+            Err(Skip::Track(reason)) => {
+                let _ = tx.send(Event::TrackFailed {
+                    track_id: id,
+                    reason,
+                });
+                None
+            }
+            Err(Skip::Fatal(e)) => Some(Err(e)),
+        })
+        .transpose()
+}
+
+/// Samples to keep buffered: about 250 ms at the output's rate.
+fn refill_target<O: Output>(output: &O) -> usize {
+    output.sample_rate() as usize * output.channels() as usize / 4
+}
+
+/// Runs the engine loop on `device`. Transport state is canonically the
+/// pair (`active: Option<ActiveTrack>`, `paused: bool`) local to this loop:
+///   Stopped  = active.is_none()
+///   Playing  = active.is_some() && !paused
+///   Paused   = active.is_some() && paused
+/// There is deliberately no "Loaded" state — `Command::Play` loads and
+/// starts atomically. The UI-facing summary of this state is
+/// `ViewModel::{is_playing, is_paused}`, derived from emitted `Event`s.
+///
+/// `upcoming` holds the tracks of the play list after `active`. When the
+/// active track finishes decoding, the next one opens and fills the same
+/// buffer, so nothing is cut. `Play(id)` is a list of one. A list looks its
+/// tracks up in the library it was sent with, so it plays on after a swap.
 pub fn run_with<D: Device>(
-    _device: D,
-    _library: Arc<Library>,
-    _rx: mpsc::Receiver<Command>,
-    _tx: Sender<Event>,
-    _position: Arc<AtomicU64>,
+    mut device: D,
+    mut library: Arc<Library>,
+    rx: mpsc::Receiver<Command>,
+    tx: Sender<Event>,
+    position: Arc<AtomicU64>,
 ) {
+    let mut output = match device.open(None) {
+        Ok(output) => output,
+        Err(e) => {
+            let _ = tx.send(Event::FatalError(e.to_string()));
+            return;
+        }
+    };
+
+    let mut active: Option<ActiveTrack> = None;
+    let mut upcoming: VecDeque<TrackId> = VecDeque::new();
+    let mut list_library = library.clone();
+    let mut paused = false;
+    let mut last_position_emit = Instant::now();
+
+    loop {
+        let poll_timeout = if active.is_some() && !paused {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(50)
+        };
+        let command = rx.recv_timeout(poll_timeout).map(|c| match c {
+            Command::Play(id) => Command::PlayList {
+                tracks: vec![id],
+                start: 0,
+            },
+            other => other,
+        });
+        match command {
+            Ok(Command::Shutdown) => break,
+            Ok(Command::SetLibrary(lib)) => {
+                // The current list plays on from `list_library`.
+                library = lib;
+            }
+            Ok(Command::PlayList { tracks, start }) if start < tracks.len() => {
+                output.clear();
+                position.store(0, Ordering::Relaxed);
+                paused = false;
+                upcoming = tracks.into_iter().skip(start).collect();
+                list_library = library.clone();
+                active =
+                    match open_next(&mut device, &mut output, &list_library, &mut upcoming, &tx) {
+                        Ok(next) => next,
+                        Err(e) => {
+                            let _ = tx.send(Event::FatalError(e.to_string()));
+                            return;
+                        }
+                    };
+            }
+            // A start past the end, or `Play`, which became a list above.
+            Ok(Command::PlayList { .. } | Command::Play(_)) => {}
+            Ok(Command::SetUpcoming(next)) => {
+                if active.is_some() {
+                    upcoming = next.into();
+                    list_library = library.clone();
+                }
+            }
+            Ok(Command::Pause) => {
+                if active.is_some() && !paused {
+                    paused = true;
+                    let _ = tx.send(Event::PlaybackPaused);
+                }
+            }
+            Ok(Command::Resume) => {
+                if active.is_some() && paused {
+                    paused = false;
+                    let _ = tx.send(Event::PlaybackResumed);
+                }
+            }
+            Ok(Command::Stop) => {
+                upcoming.clear();
+                if active.take().is_some() {
+                    output.clear();
+                    paused = false;
+                    position.store(0, Ordering::Relaxed);
+                    let _ = tx.send(Event::PlaybackStopped);
+                }
+            }
+            Ok(Command::Seek(_)) => {
+                // TODO: symphonia seek — no-op for now.
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        if paused {
+            continue;
+        }
+        // Target is sized by the *device* rate — the ring is drained at the
+        // rate the stream was opened with, not the file's rate.
+        while let Some(at) = active.as_mut()
+            && output.buffered_samples() < refill_target(&output)
+        {
+            let finished = match decode_one(at, &mut output) {
+                DecodeStep::Wrote => continue,
+                DecodeStep::EndOfStream => Event::TrackEnded { track_id: at.id },
+                DecodeStep::Failed(reason) => Event::TrackFailed {
+                    track_id: at.id,
+                    reason,
+                },
+            };
+            let _ = tx.send(finished);
+            active = match open_next(&mut device, &mut output, &list_library, &mut upcoming, &tx) {
+                Ok(next) => next,
+                Err(e) => {
+                    let _ = tx.send(Event::FatalError(e.to_string()));
+                    return;
+                }
+            };
+        }
+
+        // Only now is it safe to let the device pull: the ring holds a
+        // real buffer, so the first callback cannot drain it dry.
+        if active.is_some() && !output.is_live() {
+            output.start();
+        }
+
+        if let Some(at) = active.as_ref() {
+            let ms = at.frames_played.saturating_mul(1000) / at.sample_rate.max(1) as u64;
+            position.store(ms, Ordering::Relaxed);
+            if last_position_emit.elapsed() >= Duration::from_millis(200) {
+                let _ = tx.send(Event::PositionUpdate { ms });
+                last_position_emit = Instant::now();
+            }
+        }
+    }
 }
 
 /// Records all commands received and echoes scripted events.
