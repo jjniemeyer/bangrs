@@ -22,6 +22,7 @@ pub fn bind(window: &MainWindow, vm: &ViewModel) {
     window.set_current_track_id(vm.current_track.map(|TrackId(id)| id as i32).unwrap_or(-1));
     window.set_position_ms(vm.position_ms as i32);
     window.set_error_banner(vm.error_banner.clone().unwrap_or_default().into());
+    window.set_status(vm.status.clone().unwrap_or_default().into());
     // The track list is owned by TrackListModel, wired to the window once at
     // startup in main.rs — rebuilding it here would cost a full reprojection on
     // every 50 ms playback tick.

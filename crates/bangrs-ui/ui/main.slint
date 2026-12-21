@@ -44,6 +44,9 @@ export component MainWindow inherits Window {
             Button { text: "Stop";  clicked => { root.stop-clicked(); } }
         }
 
+        // Scan progress, then the scan summary. Not an error, so not red.
+        if root.status != "": Text { text: root.status; }
+
         if root.error-banner != "": Rectangle {
             background: #ff5555;
             Text { text: root.error-banner; }
@@ -51,8 +54,10 @@ export component MainWindow inherits Window {
 
         StandardListView {
             model: root.tracks;
+            // Two-way, so Rust clearing selected-row also clears the
+            // highlight.
+            current-item <=> root.selected-row;
             current-item-changed(idx) => {
-                root.selected-row = idx;
                 root.selection-changed(idx);
             }
         }

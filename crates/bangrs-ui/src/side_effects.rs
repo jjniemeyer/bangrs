@@ -9,7 +9,7 @@
 use crate::PlayerHandle;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Library, Track, TrackId, ViewModel};
+use bangrs_core::{Library, Track, TrackId, ViewModel, scan_summary};
 use slint::Model;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
@@ -66,7 +66,8 @@ pub struct MainSideEffects {
 }
 
 impl UiSideEffects for MainSideEffects {
-    fn apply_library(&self, _path: PathBuf, tracks: Vec<Track>, _skipped: usize) {
+    fn apply_library(&self, _path: PathBuf, tracks: Vec<Track>, skipped: usize) {
+        let loaded = tracks.len();
         let track_ids: Vec<TrackId> = tracks.iter().map(|t| t.id).collect();
         let library = Arc::new(Library::new(tracks));
 
@@ -82,7 +83,10 @@ impl UiSideEffects for MainSideEffects {
         // it set would arm Play with an arbitrary track at the stale index.
         *self.selected_row.lock().unwrap() = -1;
 
-        let updated = self.vm.lock().unwrap().clone().set_library(library);
+        let updated = ViewModel {
+            status: Some(scan_summary(loaded, skipped)),
+            ..self.vm.lock().unwrap().clone().set_library(library)
+        };
         *self.vm.lock().unwrap() = updated;
 
         if let Some(w) = self.window_weak.upgrade() {
@@ -94,6 +98,10 @@ impl UiSideEffects for MainSideEffects {
             {
                 m.replace_all(&vm.tracks);
             }
+            // With `current-item <=> selected-row`, this also clears the
+            // list's highlight. Setting it from Rust fires no callback, so
+            // the Rust reset above is still needed.
+            w.set_selected_row(-1);
             crate::bind(&w, &vm);
         }
     }
@@ -102,6 +110,7 @@ impl UiSideEffects for MainSideEffects {
         {
             let mut vm = self.vm.lock().unwrap();
             vm.error_banner = Some(message);
+            vm.status = None;
         }
         if let Some(w) = self.window_weak.upgrade() {
             let vm = self.vm.lock().unwrap();
@@ -109,5 +118,14 @@ impl UiSideEffects for MainSideEffects {
         }
     }
 
-    fn scan_progress(&self, _files_seen: usize) {}
+    fn scan_progress(&self, files_seen: usize) {
+        {
+            let mut vm = self.vm.lock().unwrap();
+            vm.status = Some(format!("Scanning\u{2026} {files_seen} files"));
+        }
+        if let Some(w) = self.window_weak.upgrade() {
+            let vm = self.vm.lock().unwrap();
+            crate::bind(&w, &vm);
+        }
+    }
 }
