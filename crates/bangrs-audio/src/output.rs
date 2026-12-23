@@ -103,7 +103,7 @@ impl CpalOutput {
                 let (live, discard, short_reads) =
                     (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
-                    &config,
+                    config,
                     move |data: &mut [f32], _| {
                         drain_into(&mut consumer, &live, &discard, &short_reads, data)
                     },
@@ -115,7 +115,7 @@ impl CpalOutput {
                 let (live, discard, short_reads) =
                     (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
-                    &config,
+                    config,
                     move |data: &mut [i16], _| {
                         drain_into_convert(
                             &mut consumer,
@@ -134,7 +134,7 @@ impl CpalOutput {
                 let (live, discard, short_reads) =
                     (live.clone(), discard.clone(), short_reads.clone());
                 device.build_output_stream(
-                    &config,
+                    config,
                     move |data: &mut [u16], _| {
                         drain_into_convert(
                             &mut consumer,
