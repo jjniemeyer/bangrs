@@ -93,6 +93,7 @@ impl ViewModel {
     /// tracks.
     pub fn start_list(self, tracks: &[TrackId], start: usize) -> Self {
         Self {
+            list_cover: self.shown_cover(),
             list: ListTally::new(tracks, start),
             started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
@@ -102,13 +103,25 @@ impl ViewModel {
     /// The cover above the track list: the first among the listed tracks,
     /// else the first among the same album's other formats.
     pub fn shown_cover(&self) -> Option<Cover> {
-        None
+        let listed = self.tracks.iter().map(|r| r.id);
+        let every_format = self.nav.source(&self.catalog).into_iter();
+        listed
+            .chain(every_format.flat_map(|f| f.values().flatten().copied()))
+            .find_map(|id| self.cover_of(id))
     }
     /// The cover beside the buttons: the playing track's own, else the
     /// one of the list it was started from. Between two tracks of a list
     /// no track is current, and the list's cover stays.
     pub fn playing_cover(&self) -> Option<Cover> {
-        None
+        match (self.current_track, &self.list) {
+            (None, None) => None,
+            (current, _) => current
+                .and_then(|id| self.cover_of(id))
+                .or_else(|| self.list_cover.clone()),
+        }
+    }
+    fn cover_of(&self, id: TrackId) -> Option<Cover> {
+        self.library.get(id)?.cover.clone()
     }
     /// Whether Play on the selected row resumes instead of starting it:
     /// playback is paused and the row is the one the list started at.
