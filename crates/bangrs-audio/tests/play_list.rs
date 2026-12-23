@@ -272,6 +272,20 @@ impl Rig {
     fn started_outputs(&self) -> Vec<usize> {
         self.shared.started.lock().unwrap().clone()
     }
+
+    /// Wait until output `number` has gone live. Check this before
+    /// `flow`: a flowing output never fills, so it is never started.
+    fn wait_for_start(&self, number: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.started_outputs().contains(&number) {
+            assert!(
+                Instant::now() < deadline,
+                "output {number} not live within {TIMEOUT:?}: {:?}",
+                self.started_outputs()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Drop for Rig {
@@ -546,14 +560,10 @@ fn dead_output_is_reopened_at_its_rate_and_the_list_plays_on() {
     assert_eq!(rig.next(), started(a));
     rig.kill();
     rig.wait_for_opens(3);
+    rig.wait_for_start(2);
     rig.flow();
     assert_eq!(rig.take(3), [ended(a), started(b), ended(b)]);
     assert_eq!(rig.opens(), [None, Some(44_100), Some(44_100)]);
-    assert!(
-        rig.started_outputs().contains(&2),
-        "the new output must go live: {:?}",
-        rig.started_outputs()
-    );
     rig.assert_nothing_more();
 }
 
@@ -600,6 +610,8 @@ fn device_that_stays_gone_stops_the_list_with_an_error() {
 #[test]
 fn output_lost_while_stopped_is_reopened_without_an_error() {
     let rig = Rig::new(&[48_000]);
+    // The engine opens its first output on its own thread.
+    rig.wait_for_opens(1);
     rig.refuse_opens(true);
     rig.kill();
     rig.wait_for_opens(1 + REOPEN_ATTEMPTS);
