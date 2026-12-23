@@ -10,6 +10,7 @@ thiserror = { workspace = true }
 camino = { workspace = true }
 walkdir = { workspace = true }
 lofty = { workspace = true }
+image = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -9,7 +9,7 @@
 use crate::PlayerHandle;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Library, Step, Track, TrackId, ViewModel, scan_summary};
+use bangrs_core::{Cover, Library, Step, Track, TrackId, ViewModel, scan_summary};
 use camino::Utf8PathBuf;
 use slint::{Model, ModelRc, SharedString, StandardListViewItem, VecModel};
 use std::path::PathBuf;
@@ -59,11 +59,20 @@ pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLin
     }
 }
 
+/// The covers the window shows now, so each is converted only when it
+/// changes.
+#[derive(Default)]
+pub struct WindowCovers {
+    pub shown: Option<Cover>,
+    pub playing: Option<Cover>,
+}
+
 pub struct MainSideEffects {
     pub link: Arc<Mutex<EngineLink>>,
     pub vm: Arc<Mutex<ViewModel>>,
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
+    pub covers: Mutex<WindowCovers>,
 }
 
 impl MainSideEffects {
@@ -111,6 +120,12 @@ impl MainSideEffects {
         }
     }
 
+    /// Copy the playback state and both covers into the window. The timer
+    /// in `main.rs` calls this after it applies engine events.
+    pub fn refresh(&self, w: &crate::MainWindow, vm: &ViewModel) {
+        crate::bind(w, vm);
+    }
+
     /// Point Play at the listed tracks and copy the browser into the
     /// window. Called without the view model locked, since Slint may call
     /// back into it.
@@ -124,7 +139,7 @@ impl MainSideEffects {
         }
         if let Some(w) = self.window_weak.upgrade() {
             show_browser(&w, vm);
-            crate::bind(&w, vm);
+            self.refresh(&w, vm);
         }
     }
 }

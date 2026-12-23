@@ -74,6 +74,7 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
             .and_then(|t| t.get_string(ItemKey::AlbumArtist))
             .map(str::to_string),
         format: format_of(tagged.file_type()),
+        cover: None,
     })
 }
 

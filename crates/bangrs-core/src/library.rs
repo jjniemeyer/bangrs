@@ -1,3 +1,4 @@
+use crate::cover::Cover;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -23,6 +24,9 @@ pub struct Track {
     pub track_number: Option<u32>,
     pub album_artist: Option<String>,
     pub format: AudioFormat,
+    /// The picture embedded in the file, shared with the other tracks that
+    /// carry the same one.
+    pub cover: Option<Cover>,
 }
 
 /// How a file's audio is coded, read from the file's content rather than
@@ -130,6 +134,7 @@ mod tests {
             track_number: None,
             album_artist: None,
             format: AudioFormat::MP3,
+            cover: None,
         }
     }
 

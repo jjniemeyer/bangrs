@@ -589,6 +589,7 @@ version = "0.1.0"
 dependencies = [
  "bangrs-core",
  "camino",
+ "image",
  "lofty",
  "tempfile",
  "thiserror 2.0.18",

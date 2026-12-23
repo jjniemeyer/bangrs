@@ -4,7 +4,7 @@
 #![cfg(debug_assertions)]
 
 use bangrs_audio::Command;
-use bangrs_core::{AudioFormat, Event, Track, TrackId, ViewModel};
+use bangrs_core::{AudioFormat, Cover, Event, Track, TrackId, ViewModel};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
 use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
 use i_slint_backend_testing::ElementHandle;
@@ -27,6 +27,7 @@ fn tr(id: u64, title: &str) -> Track {
         track_number: None,
         album_artist: None,
         format: AudioFormat::MP3,
+        cover: None,
     }
 }
 
@@ -108,6 +109,7 @@ impl Harness {
             vm: Arc::new(Mutex::new(ViewModel::default())),
             handlers: Arc::new(Mutex::new(None)),
             window_weak: window.as_weak(),
+            covers: Default::default(),
         });
         wire_window(&window, fx.clone());
         Self {
@@ -183,7 +185,7 @@ impl Harness {
     /// Apply an engine event, as the timer in `main.rs` does.
     fn event(&self, ev: Event) {
         let vm = self.fx.vm.lock().unwrap().clone().apply(&ev);
-        bangrs_ui::bind(&self.window, &vm);
+        self.fx.refresh(&self.window, &vm);
         *self.fx.vm.lock().unwrap() = vm;
     }
 
@@ -498,4 +500,157 @@ fn every_track_failing_shows_the_all_failed_banner() {
         h.window.get_error_banner(),
         "All 2 tracks failed. Last: gone"
     );
+}
+
+// ----- albumArtwork -----
+
+/// A cover of one colour, `w` pixels wide and 2 high.
+fn cover(w: u32, red: u8) -> Cover {
+    Cover::new(w, 2, [red, 0, 0, 255].repeat(w as usize * 2))
+}
+
+/// The shelf, with a cover on Fresh (3 wide) and on Gears' tracks (5
+/// wide). Sheik has none.
+fn shelf_with_covers() -> Vec<Track> {
+    let (fresh, gears) = (cover(3, 10), cover(5, 20));
+    shelf()
+        .into_iter()
+        .map(|t| Track {
+            cover: match t.id.0 {
+                1 => Some(fresh.clone()),
+                2 | 3 => Some(gears.clone()),
+                _ => None,
+            },
+            ..t
+        })
+        .collect()
+}
+
+fn started(id: u64) -> Event {
+    Event::PlaybackStarted {
+        track_id: TrackId(id),
+    }
+}
+
+impl Harness {
+    fn load_covers(&self) {
+        self.fx.apply_library("/m".into(), shelf_with_covers(), 0);
+        self.sent();
+    }
+    fn shown_width(&self) -> u32 {
+        self.window.get_shown_cover().size().width
+    }
+    fn playing_width(&self) -> u32 {
+        self.window.get_playing_cover().size().width
+    }
+    /// Open Cream/Gears and play its first track.
+    fn play_gears(&self) {
+        self.load_covers();
+        self.click("Cream");
+        self.click("Gears");
+        self.click("Cream — g1");
+        self.click("Play");
+        self.event(started(2));
+    }
+}
+
+#[test]
+fn opening_an_album_shows_its_cover() {
+    let h = Harness::new();
+    assert_eq!(h.shown_width(), 0, "an unset image has width 0");
+    h.load_covers();
+    assert!(h.find("Album cover").is_empty());
+    h.click("Cream");
+    h.click("Gears");
+    assert_eq!(h.find("Album cover").len(), 1);
+    let px = h.window.get_shown_cover().to_rgba8().unwrap();
+    assert_eq!((px.width(), px.height()), (5, 2));
+    let p = px.as_slice()[0];
+    assert_eq!((p.r, p.g, p.b, p.a), (20, 0, 0, 255));
+}
+
+#[test]
+fn an_album_without_a_cover_shows_none() {
+    let h = Harness::new();
+    h.load_covers();
+    h.click("Cream");
+    h.click("Gears");
+    assert_eq!(h.shown_width(), 5);
+    h.click("Back");
+    h.click("Zappa/Sheik");
+    assert_eq!(h.rows(), ["Zappa — s1"]);
+    assert_eq!(h.shown_width(), 0);
+    assert!(h.find("Album cover").is_empty());
+}
+
+#[test]
+fn now_playing_keeps_its_cover_while_browsing() {
+    let h = Harness::new();
+    h.play_gears();
+    assert_eq!(h.playing_width(), 5);
+    h.click("Fresh");
+    assert_eq!((h.shown_width(), h.playing_width()), (3, 5));
+}
+
+#[test]
+fn stopping_clears_the_now_playing_cover() {
+    let h = Harness::new();
+    h.play_gears();
+    assert_eq!(h.playing_width(), 5);
+    h.event(Event::PlaybackStopped);
+    assert_eq!(h.playing_width(), 0);
+}
+
+#[test]
+fn starting_another_album_changes_the_now_playing_cover() {
+    // Neither playing track has a cover of its own, so both covers come
+    // from the lists. The second list starts outside the timer.
+    let bare = |id, dir, title| at(id, dir, "X", title, 1);
+    let covered = |id, dir, title, c| Track {
+        cover: Some(c),
+        ..at(id, dir, "X", title, 2)
+    };
+    let tracks = vec![
+        bare(1, "A", "a1"),
+        covered(2, "A", "a2", cover(3, 1)),
+        bare(3, "B", "b1"),
+        covered(4, "B", "b2", cover(5, 2)),
+    ];
+    let h = Harness::new();
+    h.fx.apply_library("/m".into(), tracks, 0);
+    h.click("A");
+    h.click("X — a1");
+    h.click("Play");
+    h.event(started(1));
+    assert_eq!(h.playing_width(), 3);
+    h.click("B");
+    h.click("X — b1");
+    h.click("Play");
+    h.event(started(3));
+    assert_eq!(h.playing_width(), 5);
+}
+
+#[test]
+fn unchanged_covers_are_not_converted_again() {
+    let h = Harness::new();
+    h.play_gears();
+    assert_eq!((h.shown_width(), h.playing_width()), (5, 5));
+    // Blank both behind the code's back: a repeat conversion would undo it.
+    h.window.set_shown_cover(Default::default());
+    h.window.set_playing_cover(Default::default());
+    h.event(Event::PositionUpdate { ms: 200 });
+    h.event(started(3));
+    assert_eq!((h.shown_width(), h.playing_width()), (0, 0));
+}
+
+#[test]
+fn a_cover_does_not_squeeze_the_track_list() {
+    let h = Harness::new();
+    h.load_covers();
+    h.click("Zappa/Sheik");
+    let bare = h.find("Zappa — s1")[0].size().width;
+    h.click("Cream");
+    h.click("Gears");
+    let with_cover = h.find("Cream — g1")[0].size().width;
+    assert_eq!(bare, with_cover);
 }

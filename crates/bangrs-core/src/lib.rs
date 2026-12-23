@@ -1,10 +1,12 @@
 pub mod browse;
+pub mod cover;
 pub mod event;
 pub mod library;
 pub mod nav;
 pub mod play_order;
 pub mod view_model;
 
+pub use cover::Cover;
 pub use event::Event;
 pub use library::{AlbumId, AudioFormat, Library, Track, TrackId, TrackRow, sort_tracks};
 pub use nav::{BrowseMode, Catalog, Nav, Node, Step};

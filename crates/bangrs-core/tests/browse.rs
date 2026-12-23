@@ -38,6 +38,7 @@ fn t(
         track_number: Some(n),
         album_artist: None,
         format,
+        cover: None,
     }
 }
 

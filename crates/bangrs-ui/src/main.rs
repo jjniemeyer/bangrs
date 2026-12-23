@@ -32,9 +32,10 @@ fn main() -> anyhow::Result<()> {
         vm: vm.clone(),
         handlers,
         window_weak: window.as_weak(),
+        covers: Default::default(),
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
-    wire_window(&window, main_fx);
+    wire_window(&window, main_fx.clone());
 
     {
         let picker = picker.clone();
@@ -81,7 +82,7 @@ fn main() -> anyhow::Result<()> {
                 }
                 if saw_event {
                     *vm.lock().unwrap() = updated;
-                    bind(&w, &vm.lock().unwrap());
+                    main_fx.refresh(&w, &vm.lock().unwrap());
                 }
             },
         );

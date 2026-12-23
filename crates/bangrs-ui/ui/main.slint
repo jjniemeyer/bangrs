@@ -16,6 +16,9 @@ export component MainWindow inherits Window {
     in-out property <string> error-banner: "";
     in-out property <int> selected-row: -1;
     in-out property <string> status: "";
+    // Width 0 means there is no cover.
+    in-out property <image> shown-cover;
+    in-out property <image> playing-cover;
 
     // The browser: the drill-down list on the left.
     in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
