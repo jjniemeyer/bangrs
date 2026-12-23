@@ -5,16 +5,20 @@
 //! (the engine decodes straight through). The tracks are silent WAVs.
 //! The tests assert the order of events. Time appears only as a generous
 //! timeout on each wait.
+//!
+//! The fake output can also die, as a cpal stream does when its PipeWire
+//! node is lost, and the fake device can refuse to open. The last tests
+//! check that the engine reopens a dead output and plays on.
 
 use bangrs_audio::negotiate::{ConfigRange, SampleFormat};
-use bangrs_audio::{AudioError, Command, Device, Output, run_with};
+use bangrs_audio::{AudioError, Command, Device, Output, REOPEN_ATTEMPTS, run_with};
 use bangrs_core::{Event, Library, TrackId};
 use bangrs_scan::{FilesystemScanner, Scanner};
 use crossbeam_channel::Receiver;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const DEVICE_RATE: u32 = 48_000;
@@ -28,6 +32,13 @@ struct Shared {
     opens: Mutex<Vec<Option<u32>>>,
     /// Calls to `Output::clear`.
     clears: AtomicUsize,
+    /// Outputs numbered below this have died. Each output is numbered by
+    /// the `open` that made it.
+    killed_below: AtomicUsize,
+    /// `true`: `Device::open` fails, after recording the attempt.
+    refusing: AtomicBool,
+    /// The numbers of outputs that `start` was called on.
+    started: Mutex<Vec<usize>>,
 }
 
 struct FakeDevice(Arc<Shared>);
@@ -37,18 +48,27 @@ struct FakeOut {
     rate: u32,
     held: usize,
     live: bool,
+    number: usize,
 }
 
 impl Device for FakeDevice {
     type Out = FakeOut;
     fn open(&mut self, rate_hz: Option<u32>) -> Result<FakeOut, AudioError> {
-        self.0.opens.lock().unwrap().push(rate_hz);
-        Ok(FakeOut {
-            shared: self.0.clone(),
-            rate: rate_hz.unwrap_or(DEVICE_RATE),
-            held: 0,
-            live: false,
-        })
+        let number = {
+            let mut opens = self.0.opens.lock().unwrap();
+            opens.push(rate_hz);
+            opens.len() - 1
+        };
+        match self.0.refusing.load(Ordering::SeqCst) {
+            true => Err(AudioError::Output("device refused to open".into())),
+            false => Ok(FakeOut {
+                shared: self.0.clone(),
+                rate: rate_hz.unwrap_or(DEVICE_RATE),
+                held: 0,
+                live: false,
+                number,
+            }),
+        }
     }
     fn supported(&self) -> Result<Vec<ConfigRange>, AudioError> {
         Ok(vec![ConfigRange {
@@ -82,6 +102,9 @@ impl Output for FakeOut {
         self.shared.clears.fetch_add(1, Ordering::SeqCst);
     }
     fn start(&mut self) {
+        if !self.live {
+            self.shared.started.lock().unwrap().push(self.number);
+        }
         self.live = true;
     }
     fn is_live(&self) -> bool {
@@ -92,6 +115,9 @@ impl Output for FakeOut {
     }
     fn channels(&self) -> u16 {
         2
+    }
+    fn failed(&self) -> bool {
+        self.number < self.shared.killed_below.load(Ordering::SeqCst)
     }
 }
 
@@ -186,8 +212,12 @@ impl Rig {
 
     /// The next event other than `PositionUpdate`.
     fn next(&self) -> Event {
+        // One deadline for the whole wait: a loaded track sends
+        // `PositionUpdate`s forever, so a per-receive timeout never fires.
+        let deadline = Instant::now() + TIMEOUT;
         loop {
-            match self.events.recv_timeout(TIMEOUT) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(left) {
                 Ok(Event::PositionUpdate { .. }) => {}
                 Ok(event) => return event,
                 Err(e) => panic!("no event within {TIMEOUT:?}: {e}"),
@@ -213,6 +243,34 @@ impl Rig {
 
     fn opens(&self) -> Vec<Option<u32>> {
         self.shared.opens.lock().unwrap().clone()
+    }
+
+    /// Kill every output opened so far, as losing the PipeWire node does.
+    fn kill(&self) {
+        let opened = self.opens().len();
+        self.shared.killed_below.store(opened, Ordering::SeqCst);
+    }
+
+    /// Make `Device::open` fail (`true`) or succeed (`false`).
+    fn refuse_opens(&self, refusing: bool) {
+        self.shared.refusing.store(refusing, Ordering::SeqCst);
+    }
+
+    /// Wait until the device has been opened `n` times in all.
+    fn wait_for_opens(&self, n: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.opens().len() < n {
+            assert!(
+                Instant::now() < deadline,
+                "{} opens within {TIMEOUT:?}, wanted {n}",
+                self.opens().len()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn started_outputs(&self) -> Vec<usize> {
+        self.shared.started.lock().unwrap().clone()
     }
 }
 
@@ -478,4 +536,94 @@ fn list_plays_on_after_a_library_swap() {
         rig.take(4),
         [Event::PlaybackResumed, ended(a), started(b), ended(b)]
     );
+}
+
+#[test]
+fn dead_output_is_reopened_at_its_rate_and_the_list_plays_on() {
+    let rig = Rig::new(&[44_100, 44_100]);
+    let [a, b] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.kill();
+    rig.wait_for_opens(3);
+    rig.flow();
+    assert_eq!(rig.take(3), [ended(a), started(b), ended(b)]);
+    assert_eq!(rig.opens(), [None, Some(44_100), Some(44_100)]);
+    assert!(
+        rig.started_outputs().contains(&2),
+        "the new output must go live: {:?}",
+        rig.started_outputs()
+    );
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn refused_reopens_are_retried_with_a_pause_between() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [a, b] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.refuse_opens(true);
+    rig.kill();
+    rig.wait_for_opens(2);
+    // A retry right away would hammer a missing device.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(rig.opens().len(), 2, "retried without a pause");
+    rig.wait_for_opens(3);
+    rig.refuse_opens(false);
+    rig.flow();
+    assert_eq!(rig.take(3), [ended(a), started(b), ended(b)]);
+    assert!(rig.opens()[1..].iter().all(|&r| r == Some(48_000)));
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn device_that_stays_gone_stops_the_list_with_an_error() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [a, _] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.refuse_opens(true);
+    rig.kill();
+    assert!(
+        matches!(rig.next(), Event::FatalError(_)),
+        "expected FatalError once reopening is given up"
+    );
+    assert_eq!(rig.opens().len(), 1 + REOPEN_ATTEMPTS);
+    // The engine is still running: once the device is back, Play
+    // reopens it and plays.
+    rig.refuse_opens(false);
+    rig.flow();
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn output_lost_while_stopped_is_reopened_without_an_error() {
+    let rig = Rig::new(&[48_000]);
+    rig.refuse_opens(true);
+    rig.kill();
+    rig.wait_for_opens(1 + REOPEN_ATTEMPTS);
+    rig.refuse_opens(false);
+    rig.flow();
+    // The sentinel's start must be the next event: no `FatalError` first.
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn output_lost_while_paused_is_reopened_and_resume_plays_on() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [a, b] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Pause);
+    assert_eq!(rig.next(), Event::PlaybackPaused);
+    rig.kill();
+    rig.wait_for_opens(2);
+    rig.flow();
+    rig.send(Command::Resume);
+    assert_eq!(
+        rig.take(4),
+        [Event::PlaybackResumed, ended(a), started(b), ended(b)]
+    );
+    rig.assert_nothing_more();
 }

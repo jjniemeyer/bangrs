@@ -7,7 +7,9 @@ pub mod negotiate;
 pub mod output;
 
 pub use command::Command;
-pub use engine::{AudioEngine, CpalDevice, CpalEngine, Device, FakeEngine, run_with};
+pub use engine::{
+    AudioEngine, CpalDevice, CpalEngine, Device, FakeEngine, REOPEN_ATTEMPTS, run_with,
+};
 pub use error::{AudioError, HandleError};
 pub use output::{FakeOutput, Output};
 

@@ -29,6 +29,29 @@ pub trait Output: Send {
 
     /// Interleaved channels per frame.
     fn channels(&self) -> u16;
+
+    /// Whether the stream has died and the device must be reopened.
+    /// Errors the backend recovers from by itself, such as an underrun,
+    /// don't count.
+    fn failed(&self) -> bool;
+}
+
+/// What one stream error means for the output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The backend recovered by itself, as from an underrun. The stream
+    /// plays on.
+    Recovered,
+    /// The stream has died, and this is its first fatal error. Logged.
+    NewFailure,
+    /// The stream had already died. Not logged again.
+    KnownFailure,
+}
+
+/// Sort one stream error by `kind` and mark `failed` if the stream has
+/// died. Called from the device's error callback.
+pub fn note_error(_kind: cpal::ErrorKind, _failed: &AtomicBool) -> Severity {
+    todo!()
 }
 
 /// Ring capacity in samples. Sized so the engine's refill target
@@ -345,6 +368,10 @@ impl Output for CpalOutput {
     fn channels(&self) -> u16 {
         self.channels
     }
+
+    fn failed(&self) -> bool {
+        todo!()
+    }
 }
 
 #[derive(Default)]
@@ -386,6 +413,11 @@ impl Output for FakeOutput {
 
     fn channels(&self) -> u16 {
         2
+    }
+
+    /// `FakeOutput` never fails.
+    fn failed(&self) -> bool {
+        false
     }
 }
 
@@ -566,5 +598,61 @@ mod tests {
         rig.push(&[0.1; 3]);
         rig.push(&[0.2; 2]);
         assert_eq!(rig.occupied(), 5);
+    }
+
+    #[test]
+    fn errors_the_backend_recovers_from_leave_the_stream_alive() {
+        use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+        let failed = AtomicBool::new(false);
+        [Xrun, RealtimeDenied, DeviceChanged]
+            .into_iter()
+            .for_each(|kind| {
+                assert_eq!(note_error(kind, &failed), Severity::Recovered, "{kind:?}")
+            });
+        assert!(!failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn other_errors_mark_the_stream_failed() {
+        use cpal::ErrorKind::{BackendError, DeviceNotAvailable, StreamInvalidated};
+        [DeviceNotAvailable, BackendError, StreamInvalidated]
+            .into_iter()
+            .for_each(|kind| {
+                let failed = AtomicBool::new(false);
+                assert_eq!(note_error(kind, &failed), Severity::NewFailure, "{kind:?}");
+                assert!(failed.load(Ordering::Acquire), "{kind:?}");
+            });
+    }
+
+    #[test]
+    fn a_failed_stream_reports_its_failure_once() {
+        let failed = AtomicBool::new(false);
+        let kinds = [
+            cpal::ErrorKind::DeviceNotAvailable,
+            cpal::ErrorKind::DeviceNotAvailable,
+            cpal::ErrorKind::BackendError,
+        ];
+        let seen: Vec<_> = kinds.into_iter().map(|k| note_error(k, &failed)).collect();
+        assert_eq!(
+            seen,
+            [
+                Severity::NewFailure,
+                Severity::KnownFailure,
+                Severity::KnownFailure
+            ]
+        );
+    }
+
+    #[test]
+    fn an_underrun_after_a_failure_is_still_recovered() {
+        let failed = AtomicBool::new(true);
+        assert_eq!(
+            note_error(cpal::ErrorKind::Xrun, &failed),
+            Severity::Recovered
+        );
+        assert!(
+            failed.load(Ordering::Acquire),
+            "an underrun doesn't revive a dead stream"
+        );
     }
 }

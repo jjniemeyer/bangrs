@@ -200,6 +200,11 @@ impl Device for CpalDevice {
     }
 }
 
+/// Reopen attempts in a row before the engine gives up on a dead
+/// output. It then stops the list and sends `FatalError`. The next
+/// `PlayList` tries again.
+pub const REOPEN_ATTEMPTS: usize = 5;
+
 /// Why a track in the list could not start.
 enum Skip {
     /// This track can't play. Send `TrackFailed` and try the next one.
