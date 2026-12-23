@@ -1,4 +1,5 @@
 use crate::browse::{Formats, choose};
+use crate::cover::Cover;
 use crate::event::Event;
 use crate::library::{Library, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
@@ -33,6 +34,8 @@ pub struct ViewModel {
     /// The album or folder the last list came from, in every format, so a
     /// format switch can find what follows.
     pub playing_from: Formats,
+    /// The cover of the album or folder the last list came from.
+    pub list_cover: Option<Cover>,
     /// The loaded library.
     pub library: Arc<Library>,
 }
@@ -90,11 +93,35 @@ impl ViewModel {
     /// tracks.
     pub fn start_list(self, tracks: &[TrackId], start: usize) -> Self {
         Self {
+            list_cover: self.shown_cover(),
             list: ListTally::new(tracks, start),
             started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
         }
+    }
+    /// The cover above the track list: the first among the listed tracks,
+    /// else the first among the same album's other formats.
+    pub fn shown_cover(&self) -> Option<Cover> {
+        let listed = self.tracks.iter().map(|r| r.id);
+        let every_format = self.nav.source(&self.catalog).into_iter();
+        listed
+            .chain(every_format.flat_map(|f| f.values().flatten().copied()))
+            .find_map(|id| self.cover_of(id))
+    }
+    /// The cover beside the buttons: the playing track's own, else the
+    /// one of the list it was started from. Between two tracks of a list
+    /// no track is current, and the list's cover stays.
+    pub fn playing_cover(&self) -> Option<Cover> {
+        match (self.current_track, &self.list) {
+            (None, None) => None,
+            (current, _) => current
+                .and_then(|id| self.cover_of(id))
+                .or_else(|| self.list_cover.clone()),
+        }
+    }
+    fn cover_of(&self, id: TrackId) -> Option<Cover> {
+        self.library.get(id)?.cover.clone()
     }
     /// Whether Play on the selected row resumes instead of starting it:
     /// playback is paused and the row is the one the list started at.
@@ -187,6 +214,7 @@ mod tests {
             track_number: None,
             album_artist: None,
             format: crate::library::AudioFormat::MP3,
+            cover: None,
         }
     }
 
@@ -397,5 +425,139 @@ mod tests {
             track_id: TrackId(1),
         });
         assert_eq!(vm.list, None);
+    }
+
+    // ----- covers -----
+
+    use crate::library::AudioFormat;
+    use crate::nav::Step;
+
+    fn cover(edge: u32) -> Cover {
+        Cover::new(edge, 1, vec![0; edge as usize * 4])
+    }
+
+    fn at(id: u64, dir: &str, cover: Option<&Cover>) -> Track {
+        Track {
+            path: format!("/m/{dir}/{id}.x").into(),
+            album: Some(dir.into()),
+            artist: Some("A".into()),
+            track_number: Some(id as u32),
+            cover: cover.cloned(),
+            ..sample_track(id)
+        }
+    }
+
+    fn vm_of(tracks: Vec<Track>) -> ViewModel {
+        ViewModel::default().set_library(Arc::new(Library::new(tracks)), Utf8Path::new("/m"))
+    }
+
+    fn started(id: u64) -> Event {
+        Event::PlaybackStarted {
+            track_id: TrackId(id),
+        }
+    }
+
+    /// Start the listed tracks at `start` and report the track as playing.
+    fn play(vm: ViewModel, start: usize) -> ViewModel {
+        let ids: Vec<TrackId> = vm.tracks.iter().map(|r| r.id).collect();
+        let ev = started(ids[start].0);
+        vm.start_list(&ids, start).apply(&ev)
+    }
+
+    #[test]
+    fn shown_cover_is_the_first_among_the_listed_tracks() {
+        let c = cover(3);
+        let vm = vm_of(vec![
+            at(1, "X", None),
+            at(2, "X", Some(&c)),
+            at(3, "Y", None),
+        ]);
+        assert_eq!(vm.shown_cover(), None, "nothing listed at the root");
+        assert_eq!(vm.navigate(Step::Open(0)).shown_cover(), Some(c));
+    }
+
+    #[test]
+    fn shown_cover_falls_back_to_another_format() {
+        let c = cover(3);
+        let vorbis = |id| Track {
+            format: AudioFormat::VORBIS,
+            track_number: Some(id as u32 - 10),
+            ..at(id, "X", None)
+        };
+        let vm = vm_of(vec![
+            at(1, "X", Some(&c)),
+            vorbis(11),
+            vorbis(12),
+            at(3, "Y", None),
+        ])
+        .navigate(Step::Open(0))
+        .navigate(Step::Format("Vorbis".into()));
+        assert_eq!(vm.tracks.len(), 2, "the Vorbis tracks are listed");
+        assert_eq!(vm.shown_cover(), Some(c));
+    }
+
+    #[test]
+    fn playing_cover_is_the_tracks_own() {
+        let (c, d) = (cover(3), cover(4));
+        let vm = vm_of(vec![
+            at(1, "X", Some(&c)),
+            at(2, "X", Some(&d)),
+            at(3, "Y", None),
+        ])
+        .navigate(Step::Open(0));
+        let vm = play(vm, 0);
+        assert_eq!(vm.playing_cover(), Some(c));
+        assert_eq!(vm.apply(&started(2)).playing_cover(), Some(d));
+    }
+
+    #[test]
+    fn playing_cover_falls_back_to_the_album() {
+        let c = cover(3);
+        let vm = vm_of(vec![
+            at(1, "X", None),
+            at(2, "X", Some(&c)),
+            at(3, "Y", None),
+        ])
+        .navigate(Step::Open(0));
+        assert_eq!(play(vm, 0).playing_cover(), Some(c));
+    }
+
+    #[test]
+    fn playing_cover_survives_browsing_and_a_library_swap() {
+        let (c, d) = (cover(3), cover(4));
+        let vm = vm_of(vec![at(1, "X", Some(&c)), at(3, "Y", Some(&d))]).navigate(Step::Open(0));
+        let vm = play(vm, 0).navigate(Step::Open(1));
+        assert_eq!(vm.shown_cover(), Some(d));
+        assert_eq!(vm.playing_cover(), Some(c.clone()));
+        let other = Arc::new(Library::new(vec![at(9, "Z", None)]));
+        let vm = vm.set_library(other, Utf8Path::new("/m"));
+        assert_eq!(vm.playing_cover(), Some(c));
+    }
+
+    #[test]
+    fn playing_cover_stays_between_tracks_and_ends_with_the_list() {
+        let c = cover(3);
+        let vm = vm_of(vec![
+            at(1, "X", Some(&c)),
+            at(2, "X", Some(&c)),
+            at(3, "Y", None),
+        ])
+        .navigate(Step::Open(0));
+        let ended = |id| Event::TrackEnded {
+            track_id: TrackId(id),
+        };
+        let vm = play(vm, 0).apply(&ended(1));
+        assert_eq!(vm.current_track, None);
+        assert_eq!(vm.playing_cover(), Some(c));
+        let vm = vm.apply(&started(2)).apply(&ended(2));
+        assert_eq!(vm.playing_cover(), None);
+    }
+
+    #[test]
+    fn playing_cover_is_none_when_stopped() {
+        let c = cover(3);
+        let vm = vm_of(vec![at(1, "X", Some(&c)), at(3, "Y", None)]).navigate(Step::Open(0));
+        let vm = play(vm, 0).apply(&Event::PlaybackStopped);
+        assert_eq!(vm.playing_cover(), None);
     }
 }

@@ -1,3 +1,4 @@
+use crate::cover::{Covers, cover_of};
 use crate::error::ScanError;
 use bangrs_core::{AudioFormat, Track, TrackId};
 use camino::Utf8PathBuf;
@@ -43,7 +44,7 @@ fn read_tagged(path: &Path) -> lofty::error::Result<TaggedFile> {
     Probe::open(path)?.guess_file_type()?.read()
 }
 
-fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
+fn probe(path: &Path, counter: &AtomicU64, covers: &mut Covers) -> Result<Track, ScanError> {
     let utf8_path = Utf8PathBuf::from_path_buf(path.to_path_buf())
         .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
     let tagged = read_tagged(path).map_err(|source| ScanError::TagRead {
@@ -74,6 +75,7 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
             .and_then(|t| t.get_string(ItemKey::AlbumArtist))
             .map(str::to_string),
         format: format_of(tagged.file_type()),
+        cover: tag.and_then(|t| cover_of(t, covers)),
     })
 }
 
@@ -100,6 +102,7 @@ fn is_junk(e: &walkdir::DirEntry) -> bool {
 impl Scanner for FilesystemScanner {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
         let counter = &self.counter;
+        let mut covers = Covers::new();
         let iter = walkdir::WalkDir::new(root)
             .sort_by_file_name()
             .into_iter()
@@ -117,7 +120,7 @@ impl Scanner for FilesystemScanner {
                     .to_ascii_lowercase();
                 matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg")
             })
-            .map(move |entry| probe(entry.path(), counter));
+            .map(move |entry| probe(entry.path(), counter, &mut covers));
         Box::new(iter)
     }
 }

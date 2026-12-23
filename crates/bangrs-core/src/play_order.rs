@@ -122,6 +122,7 @@ mod tests {
             track_number: number,
             album_artist: None,
             format: AudioFormat::MP3,
+            cover: None,
         }
     }
 
