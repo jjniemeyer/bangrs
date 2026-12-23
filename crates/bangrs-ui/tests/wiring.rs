@@ -28,7 +28,7 @@ impl FakeSink {
     fn play_count(&self) -> usize {
         self.commands()
             .iter()
-            .filter(|c| matches!(c, Command::Play(_)))
+            .filter(|c| matches!(c, Command::Play(_) | Command::PlayList { .. }))
             .count()
     }
 }
@@ -78,8 +78,11 @@ fn activation_plays_selected() {
 
     assert_eq!(
         fake.commands(),
-        vec![Command::Play(TrackId(200))],
-        "activation must emit exactly Command::Play with the selected track"
+        vec![Command::PlayList {
+            tracks: vec![TrackId(100), TrackId(200), TrackId(300)],
+            start: 1,
+        }],
+        "activation must send the listed tracks, starting at the selected one"
     );
 }
 

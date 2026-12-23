@@ -1,0 +1,55 @@
+//! The window's callbacks, wired once at startup. `main.rs` and the
+//! headless tests both call `wire_window`, so the tests drive the same
+//! wiring the app runs.
+
+use crate::MainWindow;
+use crate::side_effects::MainSideEffects;
+use bangrs_core::{BrowseMode, Step};
+use std::sync::Arc;
+
+/// Wire every callback except Pick Library, which needs the picker,
+/// scanner and dispatcher, and stays in `main.rs`.
+pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
+    let f = fx.clone();
+    window.on_selection_changed(move |row| f.navigate(Step::Select(row)));
+
+    let f = fx.clone();
+    window.on_track_activated(move |row| f.play_from(row));
+
+    // The window calls this only when its list has no highlight, so it
+    // never starts a track: it resumes a paused one.
+    let f = fx.clone();
+    window.on_play_clicked(move || {
+        let _ = f.link.lock().unwrap().handle.resume();
+    });
+
+    let f = fx.clone();
+    window.on_pause_clicked(move || {
+        let _ = f.link.lock().unwrap().handle.pause();
+    });
+
+    let f = fx.clone();
+    window.on_stop_clicked(move || {
+        let _ = f.link.lock().unwrap().handle.stop();
+    });
+
+    let f = fx.clone();
+    window.on_mode_chosen(move |i| {
+        let mode = match i {
+            1 => BrowseMode::Artists,
+            _ => BrowseMode::Folders,
+        };
+        f.navigate(Step::Mode(mode));
+    });
+
+    let f = fx.clone();
+    window.on_entry_opened(move |row| f.navigate(Step::Open(row)));
+
+    let f = fx.clone();
+    window.on_back_clicked(move || f.navigate(Step::Back));
+
+    window.on_format_chosen(move |label| {
+        fx.navigate(Step::Format(label.to_string()));
+        fx.send_upcoming();
+    });
+}

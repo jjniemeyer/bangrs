@@ -1,5 +1,7 @@
 // Minimal Slint UI — green agent can iterate.
-import { Button, VerticalBox, HorizontalBox, ListView, StandardListView } from "std-widgets.slint";
+import {
+    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView
+} from "std-widgets.slint";
 
 export component MainWindow inherits Window {
     title: "bangrs";
@@ -13,6 +15,16 @@ export component MainWindow inherits Window {
     in-out property <[StandardListViewItem]> tracks: [];
     in-out property <string> error-banner: "";
     in-out property <int> selected-row: -1;
+    in-out property <string> status: "";
+
+    // The browser: the drill-down list on the left.
+    in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
+    in-out property <[StandardListViewItem]> entries: [];
+    in-out property <int> entry-row: -1;
+    in-out property <bool> can-go-back: false;
+    // The library's formats. The box shows only when there are several.
+    in-out property <[string]> formats: [];
+    in-out property <string> format: "";
 
     callback pick-library();
     callback play-clicked();
@@ -20,6 +32,10 @@ export component MainWindow inherits Window {
     callback stop-clicked();
     callback selection-changed(int); // row index, fires on every selection
     callback track-activated(int);   // row index, fires only on explicit activation
+    callback mode-chosen(int);       // 0 = Folders, 1 = Artists
+    callback entry-opened(int);      // row of the entry list
+    callback back-clicked();
+    callback format-chosen(string);  // a label from `formats`
 
     VerticalBox {
         HorizontalBox {
@@ -43,16 +59,57 @@ export component MainWindow inherits Window {
             Button { text: "Stop";  clicked => { root.stop-clicked(); } }
         }
 
+        // Scan progress, then the scan summary. Not an error, so not red.
+        if root.status != "": Text { text: root.status; }
+
         if root.error-banner != "": Rectangle {
             background: #ff5555;
             Text { text: root.error-banner; }
         }
 
-        StandardListView {
-            model: root.tracks;
-            current-item-changed(idx) => {
-                root.selected-row = idx;
-                root.selection-changed(idx);
+        HorizontalBox {
+            VerticalBox {
+                HorizontalBox {
+                    Button {
+                        text: "Folders";
+                        primary: root.browse-mode == 0;
+                        clicked => { root.mode-chosen(0); }
+                    }
+                    Button {
+                        text: "Artists";
+                        primary: root.browse-mode == 1;
+                        clicked => { root.mode-chosen(1); }
+                    }
+                    Button {
+                        text: "Back";
+                        enabled: root.can-go-back;
+                        clicked => { root.back-clicked(); }
+                    }
+                }
+                StandardListView {
+                    model: root.entries;
+                    // Two-way, so Rust can clear the highlight after going
+                    // into an entry; a click on the same row then still fires.
+                    current-item <=> root.entry-row;
+                    current-item-changed(idx) => { root.entry-opened(idx); }
+                }
+            }
+            VerticalBox {
+                if root.formats.length > 1: ComboBox {
+                    accessible-label: "Format";
+                    model: root.formats;
+                    current-value <=> root.format;
+                    selected(label) => { root.format-chosen(label); }
+                }
+                StandardListView {
+                    model: root.tracks;
+                    // Two-way, so Rust clearing selected-row also clears
+                    // the highlight.
+                    current-item <=> root.selected-row;
+                    current-item-changed(idx) => {
+                        root.selection-changed(idx);
+                    }
+                }
             }
         }
     }

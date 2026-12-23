@@ -1,4 +1,4 @@
-use bangrs_core::{Track, TrackId};
+use bangrs_core::{AudioFormat, Track, TrackId};
 use bangrs_scan::{FakeScanner, Scanner};
 use camino::Utf8PathBuf;
 use std::path::Path;
@@ -15,6 +15,10 @@ fn sample(id: u64) -> Track {
         sample_rate: 44100,
         channels: 2,
         replay_gain_db: None,
+        disc: None,
+        track_number: None,
+        album_artist: None,
+        format: AudioFormat::MP3,
     }
 }
 

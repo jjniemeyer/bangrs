@@ -1,9 +1,10 @@
 use crate::error::ScanError;
-use bangrs_core::{Track, TrackId};
+use bangrs_core::{AudioFormat, Track, TrackId};
 use camino::Utf8PathBuf;
 use lofty::file::AudioFile;
-use lofty::file::TaggedFileExt;
-use lofty::tag::Accessor;
+use lofty::file::{FileType, TaggedFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{Accessor, ItemKey};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -35,10 +36,17 @@ impl FilesystemScanner {
     }
 }
 
+/// Read a file's tags and properties, with the type taken from its first
+/// bytes. `lofty::read_from_path` trusts the extension, so it reads an Opus
+/// file named `.ogg` as Vorbis and fails.
+fn read_tagged(path: &Path) -> lofty::error::Result<TaggedFile> {
+    Probe::open(path)?.guess_file_type()?.read()
+}
+
 fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
     let utf8_path = Utf8PathBuf::from_path_buf(path.to_path_buf())
         .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
-    let tagged = lofty::read_from_path(path).map_err(|source| ScanError::TagRead {
+    let tagged = read_tagged(path).map_err(|source| ScanError::TagRead {
         path: utf8_path.clone(),
         source,
     })?;
@@ -60,14 +68,42 @@ fn probe(path: &Path, counter: &AtomicU64) -> Result<Track, ScanError> {
         sample_rate: props.sample_rate().unwrap_or(0),
         channels: props.channels().map(u16::from).unwrap_or(0),
         replay_gain_db: None,
+        disc: tag.and_then(|t| t.disk()),
+        track_number: tag.and_then(|t| t.track()),
+        album_artist: tag
+            .and_then(|t| t.get_string(ItemKey::AlbumArtist))
+            .map(str::to_string),
+        format: format_of(tagged.file_type()),
     })
+}
+
+/// The format of a file as lofty detected it from its content. An `.ogg`
+/// can hold Vorbis or Opus, so the extension can't tell.
+pub fn format_of(file_type: FileType) -> AudioFormat {
+    match file_type {
+        FileType::Mpeg => AudioFormat::MP3,
+        FileType::Vorbis => AudioFormat::VORBIS,
+        FileType::Opus => AudioFormat::OPUS,
+        FileType::Flac => AudioFormat::FLAC,
+        FileType::Wav => AudioFormat::WAV,
+        _ => AudioFormat::OTHER,
+    }
+}
+
+/// macOS metadata: AppleDouble `._*` files and `__MACOSX` folders. They
+/// carry an audio extension but no audio, so they are never opened.
+fn is_junk(e: &walkdir::DirEntry) -> bool {
+    let name = e.file_name().to_string_lossy();
+    name.starts_with("._") || (e.file_type().is_dir() && name == "__MACOSX")
 }
 
 impl Scanner for FilesystemScanner {
     fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
         let counter = &self.counter;
         let iter = walkdir::WalkDir::new(root)
+            .sort_by_file_name()
             .into_iter()
+            .filter_entry(|e| e.depth() == 0 || !is_junk(e))
             .filter_map(|entry_res| match entry_res {
                 Ok(e) if e.file_type().is_file() => Some(e),
                 _ => None,
