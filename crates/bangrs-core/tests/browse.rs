@@ -39,6 +39,7 @@ fn t(
         album_artist: None,
         format,
         cover: None,
+        release: None,
     }
 }
 

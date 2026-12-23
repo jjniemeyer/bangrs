@@ -1,3 +1,4 @@
+pub mod artwork;
 pub mod dispatcher;
 pub mod handle;
 pub mod handlers;

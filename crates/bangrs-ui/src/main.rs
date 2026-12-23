@@ -1,12 +1,13 @@
 use bangrs_core::{Library, ViewModel};
 use bangrs_scan::{FilesystemScanner, Scanner};
+use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
 use bangrs_ui::{MainWindow, PickState, bind, on_pick_library, wire_window};
 use slint::ComponentHandle;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
@@ -33,6 +34,11 @@ fn main() -> anyhow::Result<()> {
         handlers,
         window_weak: window.as_weak(),
         covers: Default::default(),
+        artwork: Artwork {
+            requests: mpsc::channel().0,
+            online: Default::default(),
+            setting: Setting(None),
+        },
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
     wire_window(&window, main_fx.clone());

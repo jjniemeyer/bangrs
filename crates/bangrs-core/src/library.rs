@@ -1,4 +1,5 @@
 use crate::cover::Cover;
+use crate::release::ReleaseId;
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -27,6 +28,8 @@ pub struct Track {
     /// The picture embedded in the file, shared with the other tracks that
     /// carry the same one.
     pub cover: Option<Cover>,
+    /// The MusicBrainz release in the file's tag, for finding a cover.
+    pub release: Option<ReleaseId>,
 }
 
 /// How a file's audio is coded, read from the file's content rather than
@@ -135,6 +138,7 @@ mod tests {
             album_artist: None,
             format: AudioFormat::MP3,
             cover: None,
+            release: None,
         }
     }
 

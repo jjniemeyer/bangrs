@@ -4,12 +4,14 @@
 #![cfg(debug_assertions)]
 
 use bangrs_audio::Command;
-use bangrs_core::{AudioFormat, Cover, Event, Track, TrackId, ViewModel};
+use bangrs_core::{AudioFormat, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
+use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
 use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, Model};
-use std::sync::{Arc, Mutex, atomic::AtomicU64, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 fn tr(id: u64, title: &str) -> Track {
@@ -28,6 +30,7 @@ fn tr(id: u64, title: &str) -> Track {
         album_artist: None,
         format: AudioFormat::MP3,
         cover: None,
+        release: None,
     }
 }
 
@@ -87,6 +90,8 @@ struct Harness {
     window: MainWindow,
     fx: Arc<MainSideEffects>,
     commands: mpsc::Receiver<Command>,
+    /// The covers asked for. No worker runs.
+    requests: mpsc::Receiver<ReleaseId>,
 }
 
 impl Harness {
@@ -104,18 +109,25 @@ impl Harness {
             ev_rx,
             track_ids: vec![],
         }));
+        let (cover_tx, requests) = mpsc::channel();
         let fx = Arc::new(MainSideEffects {
             link,
             vm: Arc::new(Mutex::new(ViewModel::default())),
             handlers: Arc::new(Mutex::new(None)),
             window_weak: window.as_weak(),
             covers: Default::default(),
+            artwork: Artwork {
+                requests: cover_tx,
+                online: Default::default(),
+                setting: Setting(None),
+            },
         });
         wire_window(&window, fx.clone());
         Self {
             window,
             fx,
             commands,
+            requests,
         }
     }
 
@@ -653,4 +665,112 @@ fn a_cover_does_not_squeeze_the_track_list() {
     h.click("Gears");
     let with_cover = h.find("Cream — g1")[0].size().width;
     assert_eq!(bare, with_cover);
+}
+
+// ----- artworkDownload -----
+
+impl Harness {
+    /// The shelf with its covers, where each track's release has the
+    /// track's number. Sheik (release 4) is the one album without a cover.
+    fn load_releases(&self) {
+        let tracks = shelf_with_covers()
+            .into_iter()
+            .map(|t| Track {
+                release: Some(ReleaseId(t.id.0.into())),
+                ..t
+            })
+            .collect();
+        self.fx.apply_library("/m".into(), tracks, 0);
+        self.sent();
+    }
+
+    /// The releases asked for since the last call.
+    fn asked(&self) -> Vec<u128> {
+        self.requests.try_iter().map(|r| r.0).collect()
+    }
+
+    /// The switch itself. The text inside it has the same label, but
+    /// can't be checked.
+    fn switch(&self) -> Option<ElementHandle> {
+        self.find("Download missing artwork")
+            .into_iter()
+            .find(|e| e.accessible_checked().is_some())
+    }
+
+    fn switch_is_on(&self) -> Option<bool> {
+        self.switch()?.accessible_checked()
+    }
+
+    /// Click the switch, and report whether downloads are on.
+    fn toggle(&self) -> bool {
+        self.switch()
+            .iter()
+            .for_each(|s| s.invoke_accessible_default_action());
+        self.fx.artwork.online.load(Ordering::Relaxed)
+    }
+}
+
+#[test]
+fn opening_an_album_without_a_cover_asks_for_it() {
+    let h = Harness::new();
+    h.load_releases();
+    assert_eq!(h.asked(), Vec::<u128>::new(), "nothing is open yet");
+    h.click("Zappa/Sheik");
+    assert_eq!(h.asked(), [4]);
+}
+
+#[test]
+fn an_album_with_a_cover_asks_for_nothing() {
+    let h = Harness::new();
+    h.load_releases();
+    h.click("Cream");
+    h.click("Gears");
+    assert_eq!(h.shown_width(), 5);
+    assert_eq!(h.asked(), Vec::<u128>::new());
+}
+
+#[test]
+fn an_arriving_cover_shows() {
+    let h = Harness::new();
+    h.load_releases();
+    h.click("Zappa/Sheik");
+    h.click("Zappa — s1");
+    h.click("Play");
+    h.event(started(4));
+    assert_eq!((h.shown_width(), h.playing_width()), (0, 0));
+    h.fx.cover_arrived(ReleaseId(4), cover(7, 1));
+    assert_eq!((h.shown_width(), h.playing_width()), (7, 7));
+}
+
+#[test]
+fn the_switch_starts_off_and_turns_downloads_on() {
+    let h = Harness::new();
+    h.load_releases();
+    assert_eq!(h.switch_is_on(), Some(false));
+    h.click("Zappa/Sheik");
+    h.asked();
+    assert!(h.toggle());
+    assert_eq!(h.switch_is_on(), Some(true));
+    assert_eq!(h.asked(), [4], "the open album is asked for at once");
+}
+
+#[test]
+fn turning_the_switch_off_asks_for_nothing() {
+    let h = Harness::new();
+    h.load_releases();
+    h.click("Zappa/Sheik");
+    assert!(h.toggle(), "the first click turns it on");
+    h.asked();
+    assert!(!h.toggle());
+    assert_eq!(h.asked(), Vec::<u128>::new());
+}
+
+#[test]
+fn a_dead_worker_does_no_harm() {
+    let mut h = Harness::new();
+    h.load_releases();
+    // Replacing the receiver drops the one `Artwork` sends to.
+    h.requests = mpsc::channel().1;
+    h.click("Zappa/Sheik");
+    assert_eq!(h.rows(), ["Zappa — s1"]);
 }

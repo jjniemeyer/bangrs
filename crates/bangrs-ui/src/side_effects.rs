@@ -7,9 +7,10 @@
 //! and `handlers`, plus a `slint::Weak<MainWindow>` for `bind` reachability.
 
 use crate::PlayerHandle;
+use crate::artwork::Artwork;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Cover, Library, Step, Track, TrackId, ViewModel, scan_summary};
+use bangrs_core::{Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary};
 use camino::Utf8PathBuf;
 use slint::{
     Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StandardListViewItem,
@@ -95,6 +96,7 @@ pub struct MainSideEffects {
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
     pub covers: Mutex<WindowCovers>,
+    pub artwork: Artwork,
 }
 
 impl MainSideEffects {
@@ -154,6 +156,13 @@ impl MainSideEffects {
             .into_iter()
             .for_each(|i| w.set_playing_cover(i));
     }
+
+    /// A cover from the worker. Runs on the UI thread, like the timer in
+    /// `main.rs`, which writes the view model back after each tick.
+    pub fn cover_arrived(&self, _: ReleaseId, _: Cover) {}
+
+    /// The switch. Turning it on also asks for the open album's cover.
+    pub fn set_download_artwork(&self, _: bool) {}
 
     /// Point Play at the listed tracks and copy the browser into the
     /// window. Called without the view model locked, since Slint may call

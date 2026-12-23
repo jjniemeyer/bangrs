@@ -19,6 +19,7 @@ export component MainWindow inherits Window {
     // Width 0 means there is no cover.
     in-out property <image> shown-cover;
     in-out property <image> playing-cover;
+    in-out property <bool> download-artwork: false;
 
     // The browser: the drill-down list on the left.
     in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
@@ -39,6 +40,7 @@ export component MainWindow inherits Window {
     callback entry-opened(int);      // row of the entry list
     callback back-clicked();
     callback format-chosen(string);  // a label from `formats`
+    callback download-artwork-toggled(bool);
 
     VerticalBox {
         HorizontalBox {

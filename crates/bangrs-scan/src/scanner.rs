@@ -76,6 +76,7 @@ fn probe(path: &Path, counter: &AtomicU64, covers: &mut Covers) -> Result<Track,
             .map(str::to_string),
         format: format_of(tagged.file_type()),
         cover: tag.and_then(|t| cover_of(t, covers)),
+        release: None,
     })
 }
 
