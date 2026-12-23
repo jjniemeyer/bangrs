@@ -50,8 +50,18 @@ pub enum Severity {
 
 /// Sort one stream error by `kind` and mark `failed` if the stream has
 /// died. Called from the device's error callback.
-pub fn note_error(_kind: cpal::ErrorKind, _failed: &AtomicBool) -> Severity {
-    todo!()
+pub fn note_error(kind: cpal::ErrorKind, failed: &AtomicBool) -> Severity {
+    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+    match kind {
+        // cpal re-prepares after an xrun and reroutes on a device change
+        // by itself; a refused real-time priority only means more risk of
+        // glitches.
+        Xrun | RealtimeDenied | DeviceChanged => Severity::Recovered,
+        _ => match failed.swap(true, Ordering::AcqRel) {
+            false => Severity::NewFailure,
+            true => Severity::KnownFailure,
+        },
+    }
 }
 
 /// Ring capacity in samples. Sized so the engine's refill target
@@ -81,6 +91,10 @@ pub struct CpalOutput {
     /// ring — a starvation *window*, not a sample count. At ~5 ms quanta one
     /// ~100 ms starvation logs ~20 callbacks.
     short_reads: Arc<AtomicU64>,
+    /// Set by the error callback once the stream has died (see
+    /// `note_error`). The engine then reopens the device; cpal can't
+    /// recover a lost device by itself and keeps polling it.
+    failed: Arc<AtomicBool>,
 }
 
 impl CpalOutput {
@@ -119,7 +133,19 @@ impl CpalOutput {
         let live = Arc::new(AtomicBool::new(false));
         let discard = Arc::new(AtomicBool::new(false));
         let short_reads = Arc::new(AtomicU64::new(0));
-        let err_fn = |e| tracing::error!("cpal stream error: {e}");
+        let failed = Arc::new(AtomicBool::new(false));
+        // A dead stream reports an error on every poll, thousands a
+        // second: log only its first.
+        let err_fn = {
+            let failed = failed.clone();
+            move |e: cpal::Error| match note_error(e.kind(), &failed) {
+                Severity::Recovered => tracing::warn!("cpal stream error: {e}"),
+                Severity::NewFailure => {
+                    tracing::error!("cpal stream failed, reopening the device: {e}")
+                }
+                Severity::KnownFailure => {}
+            }
+        };
 
         let stream = match sample_format {
             SampleFormat::F32 => {
@@ -197,6 +223,7 @@ impl CpalOutput {
                 live,
                 discard,
                 short_reads,
+                failed,
             },
             stream,
         ))
@@ -370,7 +397,7 @@ impl Output for CpalOutput {
     }
 
     fn failed(&self) -> bool {
-        todo!()
+        self.failed.load(Ordering::Acquire)
     }
 }
 

@@ -68,7 +68,11 @@ impl ViewModel {
             Event::TrackFailed { reason, .. } => {
                 self.error_banner = Some(reason.clone());
             }
+            // The engine gave up and stopped; it is still running.
             Event::FatalError(reason) => {
+                self.is_playing = false;
+                self.is_paused = false;
+                self.current_track = None;
                 self.error_banner = Some(reason.clone());
             }
             Event::PositionUpdate { ms } => {

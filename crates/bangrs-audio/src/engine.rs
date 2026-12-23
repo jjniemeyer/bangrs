@@ -205,6 +205,80 @@ impl Device for CpalDevice {
 /// `PlayList` tries again.
 pub const REOPEN_ATTEMPTS: usize = 5;
 
+/// The pause after each reopen, so a missing device isn't hammered, and
+/// how long a reopened output must stay up before the count starts over.
+const REOPEN_PAUSE: Duration = Duration::from_millis(200);
+
+/// Reopen attempts made in a row, and when the next may run.
+struct Reopen {
+    attempts: usize,
+    next_at: Instant,
+}
+
+impl Reopen {
+    fn fresh() -> Self {
+        Self {
+            attempts: 0,
+            next_at: Instant::now(),
+        }
+    }
+}
+
+/// What one look at the output decided.
+enum Health {
+    /// Up, or waiting for the pause before the next attempt.
+    Unchanged,
+    /// Reopened, or still dead and to be tried again.
+    Retried,
+    /// The last attempt failed: stop, with this reason.
+    GaveUp(String),
+}
+
+/// Reopen a dead output at its rate, at most `REOPEN_ATTEMPTS` times in a
+/// row, `REOPEN_PAUSE` apart. An output that stays up for a pause after
+/// reopening starts the count over. Dropping the dead output's stream
+/// also stops cpal's worker, which otherwise polls the lost device
+/// forever.
+fn check_output<D: Device>(device: &mut D, output: &mut D::Out, reopen: &mut Reopen) -> Health {
+    let now = Instant::now();
+    match (
+        output.failed(),
+        reopen.attempts < REOPEN_ATTEMPTS,
+        now >= reopen.next_at,
+    ) {
+        (false, _, true) => {
+            reopen.attempts = 0;
+            Health::Unchanged
+        }
+        (true, true, true) => {
+            let rate = output.sample_rate();
+            reopen.attempts += 1;
+            reopen.next_at = now + REOPEN_PAUSE;
+            match device.open(Some(rate)) {
+                Ok(fresh) => {
+                    tracing::info!("reopened the output at {rate} Hz");
+                    *output = fresh;
+                    Health::Retried
+                }
+                Err(e) if reopen.attempts == REOPEN_ATTEMPTS => {
+                    tracing::error!(
+                        "giving up on the output after {REOPEN_ATTEMPTS} attempts: {e}"
+                    );
+                    Health::GaveUp(format!("Audio device lost: {e}"))
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "reopening the output failed ({}/{REOPEN_ATTEMPTS}): {e}",
+                        reopen.attempts
+                    );
+                    Health::Retried
+                }
+            }
+        }
+        _ => Health::Unchanged,
+    }
+}
+
 /// Why a track in the list could not start.
 enum Skip {
     /// This track can't play. Send `TrackFailed` and try the next one.
@@ -240,7 +314,11 @@ fn prepare<D: Device>(
 /// Wait, up to a second, for a live output to play what it holds.
 fn drain<O: Output>(output: &O) {
     let deadline = Instant::now() + Duration::from_secs(1);
-    while output.is_live() && output.buffered_samples() > 0 && Instant::now() < deadline {
+    while output.is_live()
+        && !output.failed()
+        && output.buffered_samples() > 0
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -311,6 +389,7 @@ pub fn run_with<D: Device>(
     let mut list_library = library.clone();
     let mut paused = false;
     let mut last_position_emit = Instant::now();
+    let mut reopen = Reopen::fresh();
 
     loop {
         let poll_timeout = if active.is_some() && !paused {
@@ -332,6 +411,8 @@ pub fn run_with<D: Device>(
                 library = lib;
             }
             Ok(Command::PlayList { tracks, start }) if start < tracks.len() => {
+                // A device given up on gets a new set of attempts.
+                reopen = Reopen::fresh();
                 output.clear();
                 position.store(0, Ordering::Relaxed);
                 paused = false;
@@ -382,7 +463,18 @@ pub fn run_with<D: Device>(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
-        if paused {
+        // Also while stopped or paused: dropping a dead stream stops
+        // cpal's worker from spinning.
+        if let Health::GaveUp(reason) = check_output(&mut device, &mut output, &mut reopen) {
+            upcoming.clear();
+            paused = false;
+            position.store(0, Ordering::Relaxed);
+            if active.take().is_some() {
+                let _ = tx.send(Event::FatalError(reason));
+            }
+        }
+
+        if paused || output.failed() {
             continue;
         }
         // Target is sized by the *device* rate — the ring is drained at the
