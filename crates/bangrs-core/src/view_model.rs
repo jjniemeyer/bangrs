@@ -230,6 +230,23 @@ mod tests {
     }
 
     #[test]
+    fn fatal_error_stops_playback_and_shows_its_reason() {
+        // The engine stays up after a `FatalError` (it gave up reopening a
+        // dead output), but nothing is playing any more.
+        let vm = ViewModel {
+            is_playing: true,
+            is_paused: false,
+            current_track: Some(TrackId(3)),
+            ..Default::default()
+        }
+        .apply(&Event::FatalError("audio device lost".into()));
+        assert!(!vm.is_playing);
+        assert!(!vm.is_paused);
+        assert!(vm.current_track.is_none());
+        assert_eq!(vm.error_banner, Some("audio device lost".into()));
+    }
+
+    #[test]
     fn track_failed_sets_error_banner() {
         let vm = ViewModel::default().apply(&Event::TrackFailed {
             track_id: TrackId(1),
