@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "bangrs-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bangrs-core",
  "bangrs-scan",
@@ -578,14 +578,14 @@ dependencies = [
 
 [[package]]
 name = "bangrs-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "camino",
 ]
 
 [[package]]
 name = "bangrs-scan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bangrs-core",
  "camino",
@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "bangrs-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bangrs-audio",
