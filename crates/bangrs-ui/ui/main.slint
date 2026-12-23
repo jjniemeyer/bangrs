@@ -60,6 +60,13 @@ export component MainWindow inherits Window {
             }
             Button { text: "Pause"; enabled: root.is-playing;  clicked => { root.pause-clicked(); } }
             Button { text: "Stop";  clicked => { root.stop-clicked(); } }
+            // Keeps its space when empty.
+            Image {
+                source: root.playing-cover;
+                width: 48px;
+                height: 48px;
+                image-fit: contain;
+            }
         }
 
         // Scan progress, then the scan summary. Not an error, so not red.
@@ -103,6 +110,19 @@ export component MainWindow inherits Window {
                     model: root.formats;
                     current-value <=> root.format;
                     selected(label) => { root.format-chosen(label); }
+                }
+                // The wrapper keeps the image's fixed width from limiting
+                // the whole column.
+                if root.shown-cover.width > 0: HorizontalLayout {
+                    alignment: start;
+                    horizontal-stretch: 1;
+                    Image {
+                        source: root.shown-cover;
+                        width: 128px;
+                        height: 128px;
+                        image-fit: contain;
+                        accessible-label: "Album cover";
+                    }
                 }
                 StandardListView {
                     model: root.tracks;

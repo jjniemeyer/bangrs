@@ -11,7 +11,10 @@ use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_han
 use bangrs_audio::Event;
 use bangrs_core::{Cover, Library, Step, Track, TrackId, ViewModel, scan_summary};
 use camino::Utf8PathBuf;
-use slint::{Model, ModelRc, SharedString, StandardListViewItem, VecModel};
+use slint::{
+    Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StandardListViewItem,
+    VecModel,
+};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, mpsc};
@@ -65,6 +68,25 @@ pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLin
 pub struct WindowCovers {
     pub shown: Option<Cover>,
     pub playing: Option<Cover>,
+}
+
+/// Copy a cover into a Slint image. No cover is an image of width 0.
+fn to_image(cover: Option<&Cover>) -> Image {
+    cover
+        .map(|c| {
+            let (w, h) = c.size();
+            let px = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(c.rgba(), w, h);
+            Image::from_rgba8(px)
+        })
+        .unwrap_or_default()
+}
+
+/// Store `next` in `now`, and return its image if that is a change.
+fn changed(now: &mut Option<Cover>, next: Option<Cover>) -> Option<Image> {
+    (*now != next).then(|| {
+        *now = next;
+        to_image(now.as_ref())
+    })
 }
 
 pub struct MainSideEffects {
@@ -124,6 +146,13 @@ impl MainSideEffects {
     /// in `main.rs` calls this after it applies engine events.
     pub fn refresh(&self, w: &crate::MainWindow, vm: &ViewModel) {
         crate::bind(w, vm);
+        let mut now = self.covers.lock().unwrap();
+        changed(&mut now.shown, vm.shown_cover())
+            .into_iter()
+            .for_each(|i| w.set_shown_cover(i));
+        changed(&mut now.playing, vm.playing_cover())
+            .into_iter()
+            .for_each(|i| w.set_playing_cover(i));
     }
 
     /// Point Play at the listed tracks and copy the browser into the
