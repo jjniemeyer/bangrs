@@ -167,21 +167,15 @@ impl ViewModel {
     fn cover_of(&self, id: TrackId) -> Option<Cover> {
         self.library.get(id)?.cover.clone()
     }
-    /// Whether the selected row asks for nothing new: none is highlighted,
-    /// or it is the playing track or the one the list started at.
-    fn selection_is_current(&self) -> bool {
-        let selected = self.nav.selected;
-        self.selected_row() < 0 || selected == self.current_track || selected == self.started_at
-    }
-
     /// A list is going and its next track hasn't started yet.
     fn between_tracks(&self) -> bool {
         !self.is_paused && self.current_track.is_none() && self.list.is_some()
     }
 
-    /// Whether the combined button reads Pause.
+    /// Whether the combined button reads Pause: something is playing,
+    /// whatever row is selected.
     pub fn shows_pause(&self) -> bool {
-        (self.is_playing || self.between_tracks()) && self.selection_is_current()
+        self.is_playing || self.between_tracks()
     }
 
     /// Whether Previous and Skip are enabled.

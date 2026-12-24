@@ -56,10 +56,9 @@ export component MainWindow inherits Window {
                 enabled: root.can-skip;
                 clicked => { root.previous-clicked(); }
             }
-            // Reads Pause during playback, unless a different track is selected.
-            // Selecting a row arms Play, which starts that track. With nothing
-            // selected it can only resume, so a library swap can't disturb the
-            // playing track.
+            // Reads Pause while something plays, whatever row is selected.
+            // Otherwise Play starts the selected track, or resumes. With
+            // nothing selected it can only resume.
             Button {
                 text: root.shows-pause ? "Pause" : "Play";
                 enabled: root.shows-pause || root.selected-row >= 0

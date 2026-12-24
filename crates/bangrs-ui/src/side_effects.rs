@@ -101,8 +101,8 @@ pub struct MainSideEffects {
 
 impl MainSideEffects {
     /// One browser step from the window. Selecting a track changes only
-    /// the view model and the Play/Pause button's label: the window already
-    /// shows the highlight. Every other step redraws both lists too.
+    /// the view model: the window already shows the highlight. Every other
+    /// step redraws both lists.
     pub fn navigate(&self, step: Step) {
         let redraw = !matches!(step, Step::Select(_));
         let vm = {
@@ -113,10 +113,6 @@ impl MainSideEffects {
         if redraw {
             self.show(&vm);
         }
-        self.window_weak
-            .upgrade()
-            .iter()
-            .for_each(|w| w.set_shows_pause(vm.shows_pause()));
     }
 
     /// Play on a listed row. Paused on the playing track's row, or the one
