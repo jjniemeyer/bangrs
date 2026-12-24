@@ -28,14 +28,14 @@ impl PlayerHandle {
     pub fn play_list(&self, tracks: Vec<TrackId>, start: usize) -> Result<(), HandleError> {
         send(&self.tx, Command::PlayList { tracks, start })
     }
-    pub fn set_list(&self, _before: Vec<TrackId>, _after: Vec<TrackId>) -> Result<(), HandleError> {
-        Ok(())
+    pub fn set_list(&self, before: Vec<TrackId>, after: Vec<TrackId>) -> Result<(), HandleError> {
+        send(&self.tx, Command::SetList { before, after })
     }
     pub fn next(&self) -> Result<(), HandleError> {
-        Ok(())
+        send(&self.tx, Command::Next)
     }
     pub fn previous(&self) -> Result<(), HandleError> {
-        Ok(())
+        send(&self.tx, Command::Previous)
     }
     pub fn pause(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Pause)
