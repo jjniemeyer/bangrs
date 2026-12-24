@@ -10,7 +10,9 @@ use crate::PlayerHandle;
 use crate::artwork::Artwork;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary};
+use bangrs_core::{
+    Change, Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary,
+};
 use camino::Utf8PathBuf;
 use slint::{
     Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StandardListViewItem,
@@ -34,6 +36,13 @@ pub trait UiSideEffects: Send + Sync {
 
     /// Files seen so far by a running scan, including ones that failed.
     fn scan_progress(&self, files_seen: usize);
+
+    /// The same library after a check or a rescan. The browser stays where
+    /// it is, and playback goes on.
+    fn update_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize, change: Change);
+
+    /// Replace the status line.
+    fn say(&self, status: String);
 }
 
 pub struct EngineLink {
@@ -298,4 +307,15 @@ impl UiSideEffects for MainSideEffects {
             crate::bind(&w, &vm);
         }
     }
+
+    fn update_library(
+        &self,
+        _path: PathBuf,
+        _tracks: Vec<Track>,
+        _skipped: usize,
+        _change: Change,
+    ) {
+    }
+
+    fn say(&self, _status: String) {}
 }

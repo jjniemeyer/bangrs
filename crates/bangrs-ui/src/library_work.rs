@@ -11,9 +11,26 @@ use crate::dispatcher::Dispatcher;
 use crate::pick_state::PickState;
 use crate::picker::FolderPicker;
 use crate::side_effects::UiSideEffects;
-use bangrs_core::{Track, sort_tracks};
-use bangrs_scan::{ScanError, Scanner};
+use bangrs_core::{Library, Track, sort_tracks};
+use bangrs_scan::{ScanError, Scanner, Store};
+use std::path::PathBuf;
 use std::sync::Arc;
+
+/// What the worker threads share.
+#[derive(Clone)]
+pub struct LibraryWork {
+    pub scanner: Arc<dyn Scanner>,
+    pub store: Arc<Store>,
+    pub dispatcher: Arc<dyn Dispatcher>,
+    pub pick_state: Arc<PickState>,
+    pub side_effects: Arc<dyn UiSideEffects>,
+}
+
+/// Stub.
+pub fn open_last(_work: LibraryWork) {}
+
+/// Stub.
+pub fn rescan(_work: LibraryWork, _root: PathBuf, _library: Arc<Library>) {}
 
 /// The worker dispatches a progress count every this many files.
 pub const PROGRESS_EVERY: usize = 250;
@@ -36,13 +53,14 @@ fn tally((mut ok, failed, first): Scanned, item: Result<Track, ScanError>) -> Sc
 /// Returns immediately. The sequence number is taken only once the picker
 /// returns a folder, so a cancelled dialog never supersedes a running
 /// scan, and the folder chosen last wins.
-pub fn on_pick_library(
-    picker: Arc<dyn FolderPicker>,
-    scanner: Arc<dyn Scanner + Send + Sync>,
-    dispatcher: Arc<dyn Dispatcher>,
-    pick_state: Arc<PickState>,
-    side_effects: Arc<dyn UiSideEffects>,
-) {
+pub fn on_pick_library(picker: Arc<dyn FolderPicker>, work: LibraryWork) {
+    let LibraryWork {
+        scanner,
+        dispatcher,
+        pick_state,
+        side_effects,
+        ..
+    } = work;
     std::thread::spawn(move || {
         let Some(path) = picker.pick_folder() else {
             return;
