@@ -227,6 +227,7 @@ impl ViewModel {
         ViewModel {
             tracks: catalog.rows_of(&nav.shown(&catalog)),
             error_banner: None,
+            root: Some(root.to_path_buf()),
             catalog,
             nav,
             library: lib,
@@ -271,15 +272,72 @@ pub struct Change {
     pub removed: usize,
 }
 
-/// Stub.
-pub fn update_summary(_loaded: usize, _skipped: usize, _c: Change) -> String {
-    String::new()
+impl Change {
+    /// The effect of reading one file. Covers aren't compared: a picture
+    /// read again is a new `Cover`, even if it looks the same.
+    pub fn of(old: Option<&Track>, new: Option<&Track>) -> Self {
+        let bare = |t: &Track| Track {
+            cover: None,
+            ..t.clone()
+        };
+        match (old, new) {
+            (None, Some(_)) => Self {
+                added: 1,
+                ..Self::default()
+            },
+            (Some(a), Some(b)) if bare(a) != bare(b) => Self {
+                updated: 1,
+                ..Self::default()
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
+impl std::ops::Add for Change {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            added: self.added + other.added,
+            updated: self.updated + other.updated,
+            removed: self.removed + other.removed,
+        }
+    }
+}
+
+/// The status line after an update, such as
+/// `"2003 tracks (6 new, 1 removed)"`.
+pub fn update_summary(loaded: usize, skipped: usize, c: Change) -> String {
+    let parts: Vec<String> = [
+        (c.added, "new"),
+        (c.updated, "changed"),
+        (c.removed, "removed"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let summary = scan_summary(loaded, skipped);
+    match parts.is_empty() {
+        true => summary,
+        false => format!("{summary} ({})", parts.join(", ")),
+    }
 }
 
 impl ViewModel {
-    /// Stub.
-    pub fn update_library(self, _lib: Arc<Library>, _root: &Utf8Path) -> Self {
-        self
+    /// The same library after a check or a rescan. The browser stays where
+    /// it is, and playback and the banner are left alone.
+    pub fn update_library(self, lib: Arc<Library>, root: &Utf8Path) -> Self {
+        let catalog = Arc::new(Catalog::new(lib.tracks(), root));
+        let nav = self.nav.clone().moved(&self.catalog, &catalog);
+        ViewModel {
+            tracks: catalog.rows_of(&nav.shown(&catalog)),
+            root: Some(root.to_path_buf()),
+            catalog,
+            nav,
+            library: lib,
+            ..self
+        }
     }
 }
 

@@ -226,3 +226,88 @@ impl Nav {
             .try_fold(catalog.tree(self.mode), |n, &i| n.children.get(i))
     }
 }
+
+/// A level, and the leaf open there.
+type Place = (Vec<usize>, Option<usize>);
+
+/// Where most of the tracks `ids` are now. The first place wins a tie.
+fn place_of_most(root: &Node, ids: &[TrackId]) -> Option<Place> {
+    let places: Vec<Place> = ids.iter().filter_map(|&id| place_of(root, id)).collect();
+    let counts: HashMap<&Place, usize> = places.iter().fold(HashMap::new(), |mut counts, place| {
+        *counts.entry(place).or_default() += 1;
+        counts
+    });
+    // `max_by_key` returns the last of equals, so go backwards.
+    places.iter().rev().max_by_key(|p| counts[p]).cloned()
+}
+
+impl Nav {
+    /// The same place in `new`. If tracks were shown, go to where most of
+    /// them are now. Otherwise follow the names down, and stop where one is
+    /// gone.
+    pub fn moved(self, old: &Catalog, new: &Catalog) -> Self {
+        let shown: Vec<TrackId> = self
+            .source(old)
+            .into_iter()
+            .flat_map(|formats| formats.values().flatten().copied())
+            .collect();
+        let (path, open) =
+            place_of_most(new.tree(self.mode), &shown).unwrap_or_else(|| self.same_names(old, new));
+        Nav {
+            path,
+            open,
+            format: self
+                .format
+                .filter(|f| new.formats.contains(f))
+                .or(new.default_format),
+            selected: self.selected.filter(|id| new.rows.contains_key(id)),
+            ..self
+        }
+    }
+
+    fn same_names(&self, old: &Catalog, new: &Catalog) -> Place {
+        let start = (old.tree(self.mode), new.tree(self.mode));
+        let path = self
+            .path
+            .iter()
+            .scan(start, |(a, b), &i| {
+                let j = same_child(a, b, i)?;
+                *a = &a.children[i];
+                *b = &b.children[j];
+                Some(j)
+            })
+            .collect();
+        (path, None)
+    }
+}
+
+/// The level and open leaf that show track `id`.
+fn place_of(root: &Node, id: TrackId) -> Option<Place> {
+    let holds = |n: &Node| n.tracks.values().flatten().any(|&t| t == id);
+    if holds(root) {
+        return Some((vec![], None));
+    }
+    root.children
+        .iter()
+        .enumerate()
+        .find_map(|(i, child)| match child.children.is_empty() {
+            true => holds(child).then_some((vec![], Some(i))),
+            false => place_of(child, id).map(|(rest, open)| ([&[i][..], &rest[..]].concat(), open)),
+        })
+}
+
+/// Child `i` of `old`, found in `new` by its name. Among equal names it
+/// keeps its position.
+fn same_child(old: &Node, new: &Node, i: usize) -> Option<usize> {
+    let label = &old.children.get(i)?.label;
+    let nth = old.children[..i]
+        .iter()
+        .filter(|c| c.label == *label)
+        .count();
+    new.children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.label == *label)
+        .nth(nth)
+        .map(|(j, _)| j)
+}
