@@ -12,6 +12,7 @@ use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_han
 use bangrs_audio::Event;
 use bangrs_core::{
     Change, Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary,
+    update_summary,
 };
 use camino::Utf8PathBuf;
 use slint::{
@@ -260,11 +261,14 @@ pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
     w.set_format(vm.nav.format.map(|f| f.label()).unwrap_or_default().into());
 }
 
+fn utf8(path: PathBuf) -> Utf8PathBuf {
+    Utf8PathBuf::from_path_buf(path)
+        .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()))
+}
+
 impl UiSideEffects for MainSideEffects {
     fn apply_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize) {
         let loaded = tracks.len();
-        let root = Utf8PathBuf::from_path_buf(path)
-            .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
         let library = Arc::new(Library::new(tracks));
         let _ = self
             .link
@@ -279,7 +283,7 @@ impl UiSideEffects for MainSideEffects {
             let mut vm = self.vm.lock().unwrap();
             *vm = ViewModel {
                 status: Some(scan_summary(loaded, skipped)),
-                ..vm.clone().set_library(library, &root)
+                ..vm.clone().set_library(library, &utf8(path))
             };
             vm.clone()
         };
@@ -308,14 +312,30 @@ impl UiSideEffects for MainSideEffects {
         }
     }
 
-    fn update_library(
-        &self,
-        _path: PathBuf,
-        _tracks: Vec<Track>,
-        _skipped: usize,
-        _change: Change,
-    ) {
+    fn update_library(&self, path: PathBuf, tracks: Vec<Track>, skipped: usize, change: Change) {
+        let status = update_summary(tracks.len(), skipped, change);
+        let library = Arc::new(Library::new(tracks));
+        let link = self.link.lock().unwrap().handle.clone();
+        let _ = link.set_library(library.clone());
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            *vm = ViewModel {
+                status: Some(status),
+                ..vm.clone().update_library(library, &utf8(path))
+            };
+            vm.clone()
+        };
+        self.show(&vm);
     }
 
-    fn say(&self, _status: String) {}
+    fn say(&self, status: String) {
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            vm.status = Some(status);
+            vm.clone()
+        };
+        if let Some(w) = self.window_weak.upgrade() {
+            crate::bind(&w, &vm);
+        }
+    }
 }

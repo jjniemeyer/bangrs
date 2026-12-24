@@ -56,6 +56,11 @@ export component MainWindow inherits Window {
         HorizontalBox {
             Button { text: "Pick Library"; clicked => { root.pick-library(); } }
             Button {
+                text: "Rescan";
+                enabled: root.has-library;
+                clicked => { root.rescan(); }
+            }
+            Button {
                 text: "Previous";
                 enabled: root.can-skip;
                 clicked => { root.previous-clicked(); }

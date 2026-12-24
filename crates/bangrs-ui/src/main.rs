@@ -6,7 +6,9 @@ use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
-use bangrs_ui::{LibraryWork, MainWindow, PickState, bind, on_pick_library, wire_window};
+use bangrs_ui::{
+    LibraryWork, MainWindow, PickState, bind, on_pick_library, open_last, rescan, wire_window,
+};
 use slint::ComponentHandle;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
@@ -78,6 +80,16 @@ fn main() -> anyhow::Result<()> {
     };
     let w = work.clone();
     window.on_pick_library(move || on_pick_library(picker.clone(), w.clone()));
+
+    let (w, vm_rescan) = (work.clone(), vm.clone());
+    window.on_rescan(move || {
+        let vm = vm_rescan.lock().unwrap().clone();
+        if let Some(root) = vm.root {
+            rescan(w.clone(), root.into(), vm.library);
+        }
+    });
+    // Runs once the event loop does, so nothing it sends can be lost.
+    slint::Timer::single_shot(Duration::ZERO, move || open_last(work));
 
     let timer = slint::Timer::default();
     {
