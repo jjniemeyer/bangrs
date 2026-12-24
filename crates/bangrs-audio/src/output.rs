@@ -131,16 +131,23 @@ impl CpalOutput {
     /// underlying cpal `Stream`, which the caller must keep alive for the
     /// duration of playback (stream lives on the audio thread; not `Send`).
     pub fn new() -> Result<(Self, Stream), AudioError> {
-        Self::open(None)
+        Self::open(None, None)
     }
 
     /// Open the default output device with a specific sample rate, overriding
     /// the device default. Format and channels come from `default_output_config`.
     pub fn with_sample_rate(rate_hz: u32) -> Result<(Self, Stream), AudioError> {
-        Self::open(Some(rate_hz))
+        Self::open(Some(rate_hz), None)
     }
 
-    fn open(rate_override_hz: Option<u32>) -> Result<(Self, Stream), AudioError> {
+    /// `format_override` picks the sample format the stream is built
+    /// with, in place of the device default. Only the hardware tests use
+    /// it: a PipeWire device defaults to F32, so the I16 and U16
+    /// callbacks would otherwise never meet a real device.
+    fn open(
+        rate_override_hz: Option<u32>,
+        format_override: Option<SampleFormat>,
+    ) -> Result<(Self, Stream), AudioError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -148,7 +155,7 @@ impl CpalOutput {
         let supported = device
             .default_output_config()
             .map_err(|e| AudioError::Output(e.to_string()))?;
-        let sample_format = supported.sample_format();
+        let sample_format = format_override.unwrap_or(supported.sample_format());
         let channels = supported.channels();
         let mut config: cpal::StreamConfig = supported.into();
         if let Some(rate) = rate_override_hz {
@@ -752,6 +759,52 @@ mod tests {
         assert_eq!(out, [0.0; 4]);
         assert_eq!(output.buffered_samples(), 0);
         assert_eq!(output.health().short_reads(), 0);
+    }
+
+    /// Play a quarter second of a quiet 300 Hz tone through the default
+    /// device in `format`, and check that the device took all of it.
+    fn plays_on_the_default_device(format: SampleFormat) {
+        let (mut output, _stream) = match CpalOutput::open(None, Some(format)) {
+            Ok(opened) => opened,
+            Err(e) => {
+                eprintln!("skipped: the default device won't open as {format:?}: {e}");
+                return;
+            }
+        };
+        let (rate, channels) = (output.sample_rate as usize, output.channels as usize);
+        let tone: Vec<f32> = (0..rate / 4)
+            .flat_map(|i| {
+                let s = (i as f32 * 300.0 * std::f32::consts::TAU / rate as f32).sin() * 0.05;
+                std::iter::repeat_n(s, channels)
+            })
+            .collect();
+        output.write(&tone);
+        output.start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while output.buffered_samples() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(output.buffered_samples(), 0, "the device stopped pulling");
+        assert!(!output.failed(), "the stream died");
+    }
+
+    // Run with: cargo test -p bangrs-audio --lib -- --ignored on_hardware
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn i16_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::I16);
+    }
+
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn u16_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::U16);
+    }
+
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn f32_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::F32);
     }
 
     #[test]
