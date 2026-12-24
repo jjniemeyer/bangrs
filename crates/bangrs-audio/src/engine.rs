@@ -279,6 +279,67 @@ fn check_output<D: Device>(device: &mut D, output: &mut D::Out, reopen: &mut Reo
     }
 }
 
+/// Bad seconds within `STARVED_WINDOW` before the engine sends
+/// `Event::Starved`. A bad second is one with at least one dropout.
+pub const STARVED_BAD_SECONDS: usize = 3;
+
+/// How far back bad seconds count.
+const STARVED_WINDOW: Duration = Duration::from_secs(10);
+
+const BAD_SECOND: Duration = Duration::from_secs(1);
+
+/// Decides when dropouts add up to stutter worth telling the user about.
+///
+/// Dropouts come in bursts: one stall of 100 ms is some twenty of them
+/// at a 5 ms quantum and five at 21 ms. So the count alone says little.
+/// What is counted is seconds that had any dropout. One stall is one bad
+/// second however many callbacks it starved.
+#[derive(Default)]
+struct Starvation {
+    /// The output's dropout count when last looked at.
+    seen: u64,
+    /// The bad seconds in the window: when each began, and its dropouts.
+    bad: VecDeque<(Instant, u64)>,
+}
+
+impl Starvation {
+    /// Take `total` as the new starting point. Dropouts up to it are not
+    /// stutter: nothing was playing.
+    fn rebase(&mut self, total: u64) {
+        self.seen = total;
+    }
+
+    /// Look at the output's dropout count while a track plays. Returns
+    /// the dropouts in the window once `STARVED_BAD_SECONDS` of its
+    /// seconds were bad, and then starts the window over.
+    fn observe(&mut self, total: u64, now: Instant) -> Option<u32> {
+        // A reopened output counts from zero, so a lower total is a new
+        // starting point.
+        let fresh = total.saturating_sub(self.seen);
+        self.seen = total;
+        while let Some(&(began, _)) = self.bad.front()
+            && now.duration_since(began) >= STARVED_WINDOW
+        {
+            self.bad.pop_front();
+        }
+        match self.bad.back_mut() {
+            _ if fresh == 0 => {}
+            Some((began, dropouts)) if now.duration_since(*began) < BAD_SECOND => {
+                *dropouts += fresh
+            }
+            _ => self.bad.push_back((now, fresh)),
+        }
+        (self.bad.len() >= STARVED_BAD_SECONDS).then(|| {
+            let recent = self
+                .bad
+                .drain(..)
+                .map(|(_, dropouts)| dropouts)
+                .sum::<u64>();
+            u32::try_from(recent).unwrap_or(u32::MAX)
+        })
+    }
+}
+
 /// Why a track in the list could not start.
 enum Skip {
     /// This track can't play. Send `TrackFailed` and try the next one.
@@ -390,6 +451,10 @@ pub fn run_with<D: Device>(
     let mut paused = false;
     let mut last_position_emit = Instant::now();
     let mut reopen = Reopen::fresh();
+    let mut starvation = Starvation::default();
+    // Whether the last pass ended with a track playing from a filled
+    // ring. Only then do new dropouts mean stutter.
+    let mut watching = false;
 
     loop {
         let poll_timeout = if active.is_some() && !paused {
@@ -475,6 +540,7 @@ pub fn run_with<D: Device>(
         }
 
         if paused || output.failed() {
+            watching = false;
             continue;
         }
         // Target is sized by the *device* rate — the ring is drained at the
@@ -504,6 +570,24 @@ pub fn run_with<D: Device>(
         // real buffer, so the first callback cannot drain it dry.
         if active.is_some() && !output.is_live() {
             output.start();
+        }
+
+        // A live stream with nothing to play runs dry: while paused,
+        // after the last track, before a reopened output is filled. That
+        // is not stutter, so the count starts from where it stands once
+        // a track plays again.
+        match (active.is_some(), watching) {
+            (true, true) => {
+                if let Some(recent) = starvation.observe(output.dropouts(), Instant::now()) {
+                    tracing::warn!("playback is stuttering: {recent} dropouts");
+                    let _ = tx.send(Event::Starved { recent });
+                }
+            }
+            (true, false) => {
+                starvation.rebase(output.dropouts());
+                watching = true;
+            }
+            (false, _) => watching = false,
         }
 
         if let Some(at) = active.as_ref() {
@@ -574,6 +658,81 @@ mod tests {
         assert!(received.contains(&Event::PlaybackStarted {
             track_id: TrackId(1)
         }));
+    }
+
+    fn secs(start: Instant, s: f32) -> Instant {
+        start + Duration::from_secs_f32(s)
+    }
+
+    /// Feed `(seconds, total)` pairs to a fresh `Starvation`.
+    fn observed(looks: &[(f32, u64)]) -> Vec<Option<u32>> {
+        let start = Instant::now();
+        let mut starvation = Starvation::default();
+        looks
+            .iter()
+            .map(|&(at, total)| starvation.observe(total, secs(start, at)))
+            .collect()
+    }
+
+    #[test]
+    fn steady_playback_is_never_starved() {
+        assert_eq!(observed(&[(0.0, 0), (5.0, 0), (30.0, 0)]), [None; 3]);
+    }
+
+    #[test]
+    fn one_stall_is_one_bad_second_however_many_dropouts() {
+        let looks = [(0.0, 0), (1.0, 20), (1.2, 45), (1.9, 60), (9.0, 60)];
+        assert_eq!(observed(&looks), [None; 5]);
+    }
+
+    #[test]
+    fn enough_bad_seconds_in_the_window_are_reported_with_their_dropouts() {
+        let looks = [(0.0, 0), (1.0, 4), (3.0, 9), (6.0, 10)];
+        assert_eq!(observed(&looks), [None, None, None, Some(10)]);
+    }
+
+    #[test]
+    fn bad_seconds_older_than_the_window_are_forgotten() {
+        let looks = [(0.0, 1), (5.0, 2), (11.0, 3), (16.0, 4)];
+        assert_eq!(observed(&looks), [None; 4]);
+    }
+
+    #[test]
+    fn a_report_starts_the_window_over() {
+        let looks = [
+            (0.0, 1),
+            (2.0, 2),
+            (4.0, 3),
+            (4.5, 4),
+            (6.0, 5),
+            (8.0, 6),
+            (9.5, 7),
+        ];
+        assert_eq!(
+            observed(&looks),
+            [None, None, Some(3), None, None, Some(3), None]
+        );
+    }
+
+    #[test]
+    fn dropouts_before_a_rebase_are_not_stutter() {
+        let start = Instant::now();
+        let mut starvation = Starvation::default();
+        starvation.rebase(500);
+        let seen: Vec<_> = [(0.0, 500), (2.0, 500), (4.0, 500)]
+            .into_iter()
+            .map(|(at, total)| starvation.observe(total, secs(start, at)))
+            .collect();
+        assert_eq!(seen, [None; 3]);
+    }
+
+    // A reopened output counts from zero again.
+    #[test]
+    fn a_lower_total_is_a_new_output_not_a_dropout() {
+        let looks = [(0.0, 900), (2.0, 0), (4.0, 0), (6.0, 0)];
+        assert_eq!(observed(&looks)[1..], [None; 3]);
+        let looks = [(0.0, 0), (1.0, 900), (2.0, 0), (3.0, 2), (5.0, 3)];
+        assert_eq!(observed(&looks)[4], Some(903));
     }
 
     #[test]

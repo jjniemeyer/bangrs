@@ -1,8 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream};
+use cpal::{BufferSize, SampleFormat, Stream, SupportedBufferSize};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
@@ -34,6 +35,11 @@ pub trait Output: Send {
     /// Errors the backend recovers from by itself, such as an underrun,
     /// don't count.
     fn failed(&self) -> bool;
+
+    /// How often the device has run out of audio on this stream. It only
+    /// goes up. A stream left live with nothing to play counts too, so
+    /// the number means stutter only while a track is playing.
+    fn dropouts(&self) -> u64;
 }
 
 /// What one stream error means for the output.
@@ -48,16 +54,57 @@ pub enum Severity {
     KnownFailure,
 }
 
-/// Sort one stream error by `kind` and mark `failed` if the stream has
-/// died. Called from the device's error callback.
-pub fn note_error(kind: cpal::ErrorKind, failed: &AtomicBool) -> Severity {
+/// What one stream's callbacks have seen. The output shares it with them,
+/// and hands it to whoever wants to watch the stream (`CpalOutput::health`).
+#[derive(Debug, Default)]
+pub struct StreamHealth {
+    /// Set once the stream has died (see `note_error`). The engine then
+    /// reopens the device.
+    failed: AtomicBool,
+    /// Underruns the backend reported: the device ran dry because a
+    /// callback came late. cpal recovers from each by itself.
+    xruns: AtomicU64,
+    /// Callbacks that could not be filled entirely from the ring — a
+    /// starvation *window*, not a sample count. At ~5 ms quanta one
+    /// ~100 ms starvation counts ~20 callbacks. A stream left live with
+    /// nothing to play (paused, or after the last track) counts too.
+    short_reads: AtomicU64,
+}
+
+impl StreamHealth {
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn xruns(&self) -> u64 {
+        self.xruns.load(Ordering::Relaxed)
+    }
+
+    pub fn short_reads(&self) -> u64 {
+        self.short_reads.load(Ordering::Relaxed)
+    }
+
+    /// Underruns and short reads together: every time the device ran out
+    /// of audio, whichever side was late.
+    pub fn dropouts(&self) -> u64 {
+        self.xruns() + self.short_reads()
+    }
+}
+
+/// Sort one stream error by `kind`: count an underrun, and mark the
+/// stream failed if it has died. Called from the device's error callback.
+pub fn note_error(kind: cpal::ErrorKind, health: &StreamHealth) -> Severity {
     use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
     match kind {
-        // cpal re-prepares after an xrun and reroutes on a device change
-        // by itself; a refused real-time priority only means more risk of
-        // glitches.
-        Xrun | RealtimeDenied | DeviceChanged => Severity::Recovered,
-        _ => match failed.swap(true, Ordering::AcqRel) {
+        // cpal re-prepares after an xrun by itself.
+        Xrun => {
+            health.xruns.fetch_add(1, Ordering::Relaxed);
+            Severity::Recovered
+        }
+        // cpal reroutes on a device change by itself; a refused real-time
+        // priority only means more risk of glitches.
+        RealtimeDenied | DeviceChanged => Severity::Recovered,
+        _ => match health.failed.swap(true, Ordering::AcqRel) {
             false => Severity::NewFailure,
             true => Severity::KnownFailure,
         },
@@ -72,6 +119,33 @@ pub fn note_error(kind: cpal::ErrorKind, failed: &AtomicBool) -> Severity {
 /// Must stay strictly greater than the refill target.
 const RING_CAPACITY: usize = 1 << 17;
 
+/// The longest `clear()` waits for the device callback to carry out a
+/// discard. Callbacks come every 5 to 45 ms; past this the stream has
+/// stalled and waiting longer won't help.
+const DISCARD_WAIT: Duration = Duration::from_millis(250);
+
+/// The device period to ask for at 48 kHz, in frames: about 21 ms.
+const PERIOD_AT_48K: u64 = 1024;
+
+/// The period to open a stream at `rate_hz` with: about 21 ms, kept
+/// within what the device supports.
+///
+/// cpal makes the device buffer two periods. Left to its default, the
+/// PipeWire ALSA device picks a period of about 5 ms at 192 kHz and 10 ms
+/// at 48 kHz, whatever PipeWire's own cycle is. PipeWire takes a whole
+/// cycle at a time, 21 ms at its usual quantum of 1024, so the 10 ms
+/// buffer at 192 kHz underran a few times a minute. Two periods of 21 ms
+/// hold a cycle of up to 43 ms.
+pub fn period_for(rate_hz: u32, supported: &SupportedBufferSize) -> BufferSize {
+    let wanted = u64::from(rate_hz) * PERIOD_AT_48K / 48_000;
+    match *supported {
+        SupportedBufferSize::Range { min, max } if min <= max => {
+            BufferSize::Fixed(u32::try_from(wanted).unwrap_or(max).clamp(min, max))
+        }
+        _ => BufferSize::Default,
+    }
+}
+
 pub struct CpalOutput {
     /// Engine-thread half of the SPSC ring. The consumer half lives inside the
     /// device callback closure; there is no shared cell and therefore no lock.
@@ -85,16 +159,11 @@ pub struct CpalOutput {
     live: Arc<AtomicBool>,
     /// Set by `clear()`, serviced by the next device callback. Only the consumer
     /// half can reclaim slots, and the consumer lives in the callback — so a
-    /// producer-side `clear()` cannot drain the ring itself.
+    /// producer-side `clear()` cannot drain the ring itself. It waits for
+    /// the callback instead.
     discard: Arc<AtomicBool>,
-    /// Incremented once per callback that could not be filled entirely from the
-    /// ring — a starvation *window*, not a sample count. At ~5 ms quanta one
-    /// ~100 ms starvation logs ~20 callbacks.
-    short_reads: Arc<AtomicU64>,
-    /// Set by the error callback once the stream has died (see
-    /// `note_error`). The engine then reopens the device; cpal can't
-    /// recover a lost device by itself and keeps polling it.
-    failed: Arc<AtomicBool>,
+    /// Shared with both device callbacks: failure, underruns, short reads.
+    health: Arc<StreamHealth>,
 }
 
 impl CpalOutput {
@@ -102,16 +171,23 @@ impl CpalOutput {
     /// underlying cpal `Stream`, which the caller must keep alive for the
     /// duration of playback (stream lives on the audio thread; not `Send`).
     pub fn new() -> Result<(Self, Stream), AudioError> {
-        Self::open(None)
+        Self::open(None, None)
     }
 
     /// Open the default output device with a specific sample rate, overriding
     /// the device default. Format and channels come from `default_output_config`.
     pub fn with_sample_rate(rate_hz: u32) -> Result<(Self, Stream), AudioError> {
-        Self::open(Some(rate_hz))
+        Self::open(Some(rate_hz), None)
     }
 
-    fn open(rate_override_hz: Option<u32>) -> Result<(Self, Stream), AudioError> {
+    /// `format_override` picks the sample format the stream is built
+    /// with, in place of the device default. Only the hardware tests use
+    /// it: a PipeWire device defaults to F32, so the I16 and U16
+    /// callbacks would otherwise never meet a real device.
+    fn open(
+        rate_override_hz: Option<u32>,
+        format_override: Option<SampleFormat>,
+    ) -> Result<(Self, Stream), AudioError> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -119,92 +195,36 @@ impl CpalOutput {
         let supported = device
             .default_output_config()
             .map_err(|e| AudioError::Output(e.to_string()))?;
-        let sample_format = supported.sample_format();
-        let channels = supported.channels();
+        let sample_format = format_override.unwrap_or(supported.sample_format());
+        if !matches!(
+            sample_format,
+            SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+        ) {
+            return Err(AudioError::UnsupportedFormat(format!(
+                "sample format {sample_format:?}"
+            )));
+        }
+        let period = *supported.buffer_size();
         let mut config: cpal::StreamConfig = supported.into();
         if let Some(rate) = rate_override_hz {
             config.sample_rate = rate;
         }
-        let sample_rate = config.sample_rate;
-
-        // `Consumer` is not `Clone`: split once here and move it into whichever
-        // match arm is taken.
-        let (producer, mut consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
-        let live = Arc::new(AtomicBool::new(false));
-        let discard = Arc::new(AtomicBool::new(false));
-        let short_reads = Arc::new(AtomicU64::new(0));
-        let failed = Arc::new(AtomicBool::new(false));
-        // A dead stream reports an error on every poll, thousands a
-        // second: log only its first.
-        let err_fn = {
-            let failed = failed.clone();
-            move |e: cpal::Error| match note_error(e.kind(), &failed) {
-                Severity::Recovered => tracing::warn!("cpal stream error: {e}"),
-                Severity::NewFailure => {
-                    tracing::error!("cpal stream failed, reopening the device: {e}")
-                }
-                Severity::KnownFailure => {}
-            }
+        let sized = cpal::StreamConfig {
+            buffer_size: period_for(config.sample_rate, &period),
+            ..config
         };
 
-        let stream = match sample_format {
-            SampleFormat::F32 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [f32], _| {
-                        drain_into(&mut consumer, &live, &discard, &short_reads, data)
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::I16 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [i16], _| {
-                        drain_into_convert(
-                            &mut consumer,
-                            &live,
-                            &discard,
-                            &short_reads,
-                            data,
-                            f32_to_i16,
-                        )
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::U16 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [u16], _| {
-                        drain_into_convert(
-                            &mut consumer,
-                            &live,
-                            &discard,
-                            &short_reads,
-                            data,
-                            f32_to_u16,
-                        )
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            other => {
-                return Err(AudioError::UnsupportedFormat(format!(
-                    "sample format {other:?}"
-                )));
-            }
-        }
-        .map_err(|e| AudioError::Output(e.to_string()))?;
+        // A device may refuse the period it said it supports. Its own
+        // default is better than no sound.
+        let (output, stream) = Self::build(&device, sized, sample_format)
+            .or_else(|e| match sized.buffer_size {
+                BufferSize::Default => Err(e),
+                asked => {
+                    tracing::warn!("no stream with {asked:?}, using the device default: {e}");
+                    Self::build(&device, config, sample_format)
+                }
+            })
+            .map_err(|e| AudioError::Output(e.to_string()))?;
 
         // The stream runs from here, but `live` is still false: the callback
         // writes silence rather than draining, so the engine can prefill the
@@ -215,25 +235,104 @@ impl CpalOutput {
             .play()
             .map_err(|e| AudioError::Output(e.to_string()))?;
 
-        Ok((
-            Self {
-                producer,
-                sample_rate,
-                channels,
-                live,
-                discard,
-                short_reads,
-                failed,
-            },
-            stream,
-        ))
+        Ok((output, stream))
     }
 
-    /// Count of callbacks that could not be filled entirely from the ring.
-    /// Deliberately not wired to any `Event` yet — UI starvation policy is a
-    /// later slice.
-    pub fn short_reads(&self) -> u64 {
-        self.short_reads.load(Ordering::Relaxed)
+    /// Build one stream on `device` with its own ring.
+    fn build(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        sample_format: SampleFormat,
+    ) -> Result<(Self, Stream), cpal::Error> {
+        // `Consumer` is not `Clone`: it moves into whichever match arm is
+        // taken.
+        let (output, mut consumer) = Self::ring(config.sample_rate, config.channels);
+        let (live, discard, health) = (
+            output.live.clone(),
+            output.discard.clone(),
+            output.health.clone(),
+        );
+        // A dead stream can report an error on every poll, thousands a
+        // second: log only its first.
+        let err_fn = {
+            let health = health.clone();
+            move |e: cpal::Error| match note_error(e.kind(), &health) {
+                Severity::Recovered => tracing::warn!("cpal stream error: {e}"),
+                Severity::NewFailure => {
+                    tracing::error!("cpal stream failed, reopening the device: {e}")
+                }
+                Severity::KnownFailure => {}
+            }
+        };
+
+        let stream = match sample_format {
+            SampleFormat::F32 => device.build_output_stream(
+                config,
+                move |data: &mut [f32], _| {
+                    drain_into(&mut consumer, &live, &discard, &health.short_reads, data)
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_output_stream(
+                config,
+                move |data: &mut [i16], _| {
+                    drain_into_convert(
+                        &mut consumer,
+                        &live,
+                        &discard,
+                        &health.short_reads,
+                        data,
+                        f32_to_i16,
+                    )
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::U16 => device.build_output_stream(
+                config,
+                move |data: &mut [u16], _| {
+                    drain_into_convert(
+                        &mut consumer,
+                        &live,
+                        &discard,
+                        &health.short_reads,
+                        data,
+                        f32_to_u16,
+                    )
+                },
+                err_fn,
+                None,
+            ),
+            other => {
+                return Err(cpal::Error::with_message(
+                    cpal::ErrorKind::UnsupportedConfig,
+                    format!("sample format {other:?}"),
+                ));
+            }
+        }?;
+        Ok((output, stream))
+    }
+
+    /// An output and the consumer half of its ring, with no device behind
+    /// them. `open` moves the consumer into the device callback.
+    fn ring(sample_rate: u32, channels: u16) -> (Self, Consumer<f32>) {
+        let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
+        let output = Self {
+            producer,
+            sample_rate,
+            channels,
+            live: Arc::new(AtomicBool::new(false)),
+            discard: Arc::new(AtomicBool::new(false)),
+            health: Arc::new(StreamHealth::default()),
+        };
+        (output, consumer)
+    }
+
+    /// This stream's failure flag and dropout counters. They stay
+    /// readable after the output is replaced.
+    pub fn health(&self) -> Arc<StreamHealth> {
+        self.health.clone()
     }
 }
 
@@ -268,13 +367,16 @@ pub fn collect_supported_configs() -> Result<Vec<ConfigRange>, AudioError> {
 /// Reclaim every occupied slot without delivering it. Bounded by
 /// `RING_CAPACITY`; happens only on Play/Stop, never in steady state.
 fn service_discard(consumer: &mut Consumer<f32>, discard: &AtomicBool) {
-    if discard.swap(false, Ordering::AcqRel) {
+    if discard.load(Ordering::Acquire) {
         let n = consumer.slots();
         if n > 0
             && let Ok(chunk) = consumer.read_chunk(n)
         {
             chunk.commit_all();
         }
+        // Only now: `clear()` waits for this flag, and must not return
+        // while the old samples are still in the ring.
+        discard.store(false, Ordering::Release);
     }
 }
 
@@ -365,19 +467,33 @@ impl Output for CpalOutput {
 
     fn buffered_samples(&self) -> usize {
         // Producer-side view: capacity minus free slots. Must stay cheap — it is
-        // in the refill loop's `while` condition. May briefly over-report after
-        // `clear()` until the callback services `discard`; that can only cause
-        // an under-fill on one refill iteration, and `start()` is not called
-        // until the target is actually reached.
+        // in the refill loop's `while` condition. `clear()` waits for the
+        // callback to empty the ring, so this is exact afterwards, unless
+        // the stream stalled and the wait ran out.
         RING_CAPACITY - self.producer.slots()
     }
 
     fn clear(&mut self) {
         // Go quiet first, so the callback cannot observe a half-emptied ring.
         self.live.store(false, Ordering::Release);
+        if self.producer.slots() == RING_CAPACITY {
+            return;
+        }
         // Ask the consumer (the only half that can reclaim slots) to discard
         // everything on its next callback.
         self.discard.store(true, Ordering::Release);
+        // Then wait for that callback. The engine prefills right after this
+        // returns, and a discard still pending would take the prefill too:
+        // the track would lose its start and the stream would go live on an
+        // empty ring. This is the engine thread, so a wait of one device
+        // period is fine. A dead stream has no callbacks to wait for.
+        let deadline = Instant::now() + DISCARD_WAIT;
+        while self.discard.load(Ordering::Acquire)
+            && !self.health.failed()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn start(&mut self) {
@@ -397,7 +513,11 @@ impl Output for CpalOutput {
     }
 
     fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.health.failed()
+    }
+
+    fn dropouts(&self) -> u64 {
+        self.health.dropouts()
     }
 }
 
@@ -445,6 +565,11 @@ impl Output for FakeOutput {
     /// `FakeOutput` never fails.
     fn failed(&self) -> bool {
         false
+    }
+
+    /// `FakeOutput` never runs dry.
+    fn dropouts(&self) -> u64 {
+        0
     }
 }
 
@@ -619,24 +744,278 @@ mod tests {
         assert_eq!(rig.short_reads(), 1, "a full read must not count");
     }
 
+    fn drain_i16(rig: &mut Rig, out: &mut [i16]) {
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            out,
+            f32_to_i16,
+        );
+    }
+
+    // 5000 samples need two passes through the 4096-sample scratch.
     #[test]
-    fn buffered_samples_tracks_pushes() {
+    fn drain_into_convert_fills_a_buffer_larger_than_its_scratch() {
         let mut rig = Rig::new();
-        rig.push(&[0.1; 3]);
-        rig.push(&[0.2; 2]);
-        assert_eq!(rig.occupied(), 5);
+        let data: Vec<f32> = (0..5000).map(|i| i as f32 / 5000.0).collect();
+        rig.push(&data);
+        let mut out = vec![7i16; 5000];
+        drain_i16(&mut rig, &mut out);
+        let want: Vec<i16> = data.iter().map(|&s| f32_to_i16(s)).collect();
+        assert_eq!(out, want);
+        assert_eq!(rig.short_reads(), 0);
+        assert_eq!(rig.occupied(), 0);
+    }
+
+    #[test]
+    fn drain_into_convert_starved_in_its_second_pass_counts_one_short_read() {
+        let mut rig = Rig::new();
+        let data: Vec<f32> = (0..4500).map(|i| i as f32 / 5000.0).collect();
+        rig.push(&data);
+        let mut out = vec![7i16; 5000];
+        drain_i16(&mut rig, &mut out);
+        let want: Vec<i16> = data.iter().map(|&s| f32_to_i16(s)).collect();
+        assert_eq!(out[..4500], want[..]);
+        assert!(out[4500..].iter().all(|&s| s == 0), "the tail is silence");
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    // Silence on an unsigned device is the midpoint, not 0.
+    #[test]
+    fn u16_silence_is_the_midpoint() {
+        assert_eq!(f32_to_u16(0.0), 32767);
+        assert_eq!(f32_to_u16(-1.0), 0);
+        assert_eq!(f32_to_u16(1.0), u16::MAX);
+    }
+
+    #[test]
+    fn drain_into_convert_pads_u16_with_midpoint_silence() {
+        let mut rig = Rig::new();
+        rig.push(&[1.0, -1.0]);
+        let mut out = [7u16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_u16,
+        );
+        assert_eq!(out, [u16::MAX, 0, 32767, 32767]);
+
+        rig.live.store(false, Ordering::Release);
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_u16,
+        );
+        assert_eq!(out, [32767; 4], "a stream that isn't live plays silence");
+    }
+
+    #[test]
+    fn buffered_samples_tracks_writes_and_drains() {
+        let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 3]);
+        output.write(&[0.2; 2]);
+        assert_eq!(output.buffered_samples(), 5);
+
+        output.start();
+        let mut out = [0.0f32; 4];
+        drain_into(
+            &mut consumer,
+            &output.live,
+            &output.discard,
+            &output.health.short_reads,
+            &mut out,
+        );
+        assert_eq!(output.buffered_samples(), 1);
+        assert_eq!(output.health().short_reads(), 0);
+    }
+
+    /// Stand in for the device: call the data callback every millisecond
+    /// until `stop` is set.
+    fn pump(
+        mut consumer: Consumer<f32>,
+        output: &CpalOutput,
+        stop: Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        let (live, discard, health) = (
+            output.live.clone(),
+            output.discard.clone(),
+            output.health.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut out = [0.0f32; 64];
+            while !stop.load(Ordering::Acquire) {
+                drain_into(
+                    &mut consumer,
+                    &live,
+                    &discard,
+                    &health.short_reads,
+                    &mut out,
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    }
+
+    // The engine prefills right after `clear`. A discard still pending
+    // then would throw the start of the new track away.
+    #[test]
+    fn clear_leaves_no_discard_pending_for_what_is_written_next() {
+        let (mut output, consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 100_000]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let device = pump(consumer, &output, stop.clone());
+
+        output.clear();
+        let pending = output.discard.load(Ordering::Acquire);
+        let buffered = output.buffered_samples();
+        stop.store(true, Ordering::Release);
+        device.join().unwrap();
+        assert!(
+            !pending,
+            "the discard was still pending when clear returned"
+        );
+        assert_eq!(buffered, 0);
+    }
+
+    // Nothing to discard, and no callback to wait for.
+    #[test]
+    fn clear_on_an_empty_ring_asks_for_no_discard() {
+        let (mut output, _consumer) = CpalOutput::ring(48_000, 2);
+        output.start();
+        output.clear();
+        assert!(!output.is_live());
+        assert!(!output.discard.load(Ordering::Acquire));
+    }
+
+    // No callback runs here until `clear` has given up waiting for one.
+    #[test]
+    fn clear_empties_the_ring_at_the_next_callback() {
+        let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 100]);
+        output.start();
+        output.clear();
+        assert!(!output.is_live());
+        let mut out = [9.0f32; 4];
+        drain_into(
+            &mut consumer,
+            &output.live,
+            &output.discard,
+            &output.health.short_reads,
+            &mut out,
+        );
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(output.buffered_samples(), 0);
+        assert_eq!(output.health().short_reads(), 0);
+    }
+
+    /// Play a quarter second of a quiet 300 Hz tone through the default
+    /// device in `format`, and check that the device took all of it.
+    fn plays_on_the_default_device(format: SampleFormat) {
+        let (mut output, _stream) = match CpalOutput::open(None, Some(format)) {
+            Ok(opened) => opened,
+            Err(e) => {
+                eprintln!("skipped: the default device won't open as {format:?}: {e}");
+                return;
+            }
+        };
+        let (rate, channels) = (output.sample_rate as usize, output.channels as usize);
+        let tone: Vec<f32> = (0..rate / 4)
+            .flat_map(|i| {
+                let s = (i as f32 * 300.0 * std::f32::consts::TAU / rate as f32).sin() * 0.05;
+                std::iter::repeat_n(s, channels)
+            })
+            .collect();
+        output.write(&tone);
+        output.start();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while output.buffered_samples() > 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(output.buffered_samples(), 0, "the device stopped pulling");
+        assert!(!output.failed(), "the stream died");
+    }
+
+    // Run with: cargo test -p bangrs-audio --lib -- --ignored on_hardware
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn i16_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::I16);
+    }
+
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn u16_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::U16);
+    }
+
+    #[test]
+    #[ignore = "needs a sound card"]
+    fn f32_stream_plays_on_hardware() {
+        plays_on_the_default_device(SampleFormat::F32);
     }
 
     #[test]
     fn errors_the_backend_recovers_from_leave_the_stream_alive() {
         use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
-        let failed = AtomicBool::new(false);
+        let health = StreamHealth::default();
         [Xrun, RealtimeDenied, DeviceChanged]
             .into_iter()
             .for_each(|kind| {
-                assert_eq!(note_error(kind, &failed), Severity::Recovered, "{kind:?}")
+                assert_eq!(note_error(kind, &health), Severity::Recovered, "{kind:?}")
             });
-        assert!(!failed.load(Ordering::Acquire));
+        assert!(!health.failed());
+    }
+
+    #[test]
+    fn the_period_is_about_21_ms_at_every_rate() {
+        let any = SupportedBufferSize::Range {
+            min: 16,
+            max: 262_144,
+        };
+        let periods = [44_100, 48_000, 96_000, 192_000].map(|rate| period_for(rate, &any));
+        assert_eq!(
+            periods,
+            [940, 1024, 2048, 4096].map(BufferSize::Fixed),
+            "1024 frames at 48 kHz, scaled with the rate"
+        );
+    }
+
+    #[test]
+    fn the_period_stays_within_what_the_device_supports() {
+        let narrow = SupportedBufferSize::Range {
+            min: 256,
+            max: 2048,
+        };
+        assert_eq!(period_for(192_000, &narrow), BufferSize::Fixed(2048));
+        assert_eq!(period_for(8_000, &narrow), BufferSize::Fixed(256));
+    }
+
+    #[test]
+    fn a_device_that_names_no_range_keeps_its_default_period() {
+        assert_eq!(
+            period_for(48_000, &SupportedBufferSize::Unknown),
+            BufferSize::Default
+        );
+    }
+
+    #[test]
+    fn only_underruns_are_counted_as_xruns() {
+        use cpal::ErrorKind::{BackendError, DeviceChanged, RealtimeDenied, Xrun};
+        let health = StreamHealth::default();
+        [Xrun, RealtimeDenied, Xrun, DeviceChanged, BackendError]
+            .into_iter()
+            .for_each(|kind| {
+                note_error(kind, &health);
+            });
+        assert_eq!(health.xruns(), 2);
     }
 
     #[test]
@@ -645,21 +1024,21 @@ mod tests {
         [DeviceNotAvailable, BackendError, StreamInvalidated]
             .into_iter()
             .for_each(|kind| {
-                let failed = AtomicBool::new(false);
-                assert_eq!(note_error(kind, &failed), Severity::NewFailure, "{kind:?}");
-                assert!(failed.load(Ordering::Acquire), "{kind:?}");
+                let health = StreamHealth::default();
+                assert_eq!(note_error(kind, &health), Severity::NewFailure, "{kind:?}");
+                assert!(health.failed(), "{kind:?}");
             });
     }
 
     #[test]
     fn a_failed_stream_reports_its_failure_once() {
-        let failed = AtomicBool::new(false);
+        let health = StreamHealth::default();
         let kinds = [
             cpal::ErrorKind::DeviceNotAvailable,
             cpal::ErrorKind::DeviceNotAvailable,
             cpal::ErrorKind::BackendError,
         ];
-        let seen: Vec<_> = kinds.into_iter().map(|k| note_error(k, &failed)).collect();
+        let seen: Vec<_> = kinds.into_iter().map(|k| note_error(k, &health)).collect();
         assert_eq!(
             seen,
             [
@@ -672,14 +1051,12 @@ mod tests {
 
     #[test]
     fn an_underrun_after_a_failure_is_still_recovered() {
-        let failed = AtomicBool::new(true);
+        let health = StreamHealth::default();
+        note_error(cpal::ErrorKind::DeviceNotAvailable, &health);
         assert_eq!(
-            note_error(cpal::ErrorKind::Xrun, &failed),
+            note_error(cpal::ErrorKind::Xrun, &health),
             Severity::Recovered
         );
-        assert!(
-            failed.load(Ordering::Acquire),
-            "an underrun doesn't revive a dead stream"
-        );
+        assert!(health.failed(), "an underrun doesn't revive a dead stream");
     }
 }

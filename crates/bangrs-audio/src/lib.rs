@@ -8,9 +8,10 @@ pub mod output;
 
 pub use command::Command;
 pub use engine::{
-    AudioEngine, CpalDevice, CpalEngine, Device, FakeEngine, REOPEN_ATTEMPTS, run_with,
+    AudioEngine, CpalDevice, CpalEngine, Device, FakeEngine, REOPEN_ATTEMPTS, STARVED_BAD_SECONDS,
+    run_with,
 };
 pub use error::{AudioError, HandleError};
-pub use output::{FakeOutput, Output};
+pub use output::{CpalOutput, FakeOutput, Output, StreamHealth};
 
 pub use bangrs_core::Event;
