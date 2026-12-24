@@ -85,7 +85,10 @@ impl ViewModel {
                 self.current_track = None;
                 self.error_banner = Some(reason.clone());
             }
-            Event::Starved { .. } => {}
+            // Still playing: only the banner changes.
+            Event::Starved { recent } => {
+                self.error_banner = Some(format!("Playback is stuttering ({recent} dropouts)"));
+            }
             Event::PositionUpdate { ms } => {
                 self.position_ms = *ms;
             }
