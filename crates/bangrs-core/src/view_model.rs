@@ -5,7 +5,7 @@ use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
 use crate::play_order::{ListTally, Tally, played_before, upcoming_after};
 use crate::release::ReleaseId;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ pub struct ViewModel {
     pub fetched: Arc<HashMap<ReleaseId, Cover>>,
     /// The loaded library.
     pub library: Arc<Library>,
+    /// The loaded library's folder. `None` until one is open.
+    pub root: Option<Utf8PathBuf>,
 }
 
 impl ViewModel {
@@ -261,11 +263,30 @@ pub fn scan_summary(loaded: usize, skipped: usize) -> String {
     }
 }
 
+/// What an update did to the library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Change {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+}
+
+/// Stub.
+pub fn update_summary(_loaded: usize, _skipped: usize, _c: Change) -> String {
+    String::new()
+}
+
+impl ViewModel {
+    /// Stub.
+    pub fn update_library(self, _lib: Arc<Library>, _root: &Utf8Path) -> Self {
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{Track, TrackId};
-    use camino::Utf8PathBuf;
     use std::time::Duration;
 
     fn sample_track(id: u64) -> Track {

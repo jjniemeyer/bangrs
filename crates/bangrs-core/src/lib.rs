@@ -13,4 +13,4 @@ pub use library::{AlbumId, AudioFormat, Library, Track, TrackId, TrackRow, sort_
 pub use nav::{BrowseMode, Catalog, Nav, Node, Step};
 pub use play_order::{ListTally, Tally, album_position, played_before, upcoming_after};
 pub use release::ReleaseId;
-pub use view_model::{ViewModel, scan_summary};
+pub use view_model::{Change, ViewModel, scan_summary, update_summary};

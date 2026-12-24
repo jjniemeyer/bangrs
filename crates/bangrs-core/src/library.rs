@@ -53,6 +53,13 @@ impl AudioFormat {
     }
 }
 
+impl AudioFormat {
+    /// Stub.
+    pub fn from_label(_label: &str) -> Option<Self> {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackRow {
     pub id: TrackId,

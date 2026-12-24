@@ -1,7 +1,8 @@
 //! The browser's drill-down navigation and selection, without a window.
 
 use bangrs_core::{
-    AudioFormat, BrowseMode, Catalog, Event, Library, Nav, Step, Track, TrackId, ViewModel,
+    AudioFormat, BrowseMode, Catalog, Change, Event, Library, Nav, Step, Track, TrackId, ViewModel,
+    update_summary,
 };
 use camino::Utf8Path;
 use std::sync::Arc;
@@ -419,4 +420,150 @@ fn the_selection_ignores_a_track_from_a_replaced_library() {
         .navigate(Step::Select(0))
         .apply(&started(4));
     assert_eq!(vm.nav.selected, Some(TrackId(9)));
+}
+
+// ----- Updating a library -----
+
+#[test]
+fn every_format_label_is_found_again() {
+    [
+        AudioFormat::MP3,
+        AudioFormat::VORBIS,
+        AudioFormat::OPUS,
+        AudioFormat::FLAC,
+        AudioFormat::WAV,
+        AudioFormat::OTHER,
+    ]
+    .into_iter()
+    .for_each(|f| assert_eq!(AudioFormat::from_label(f.label()), Some(f)));
+    assert_eq!(AudioFormat::from_label("mp3"), None);
+}
+
+fn updated(vm: ViewModel, tracks: Vec<Track>) -> ViewModel {
+    let lib = Arc::new(Library::new(tracks));
+    vm.update_library(lib, Utf8Path::new("/m"))
+}
+
+/// `library()` and one more track.
+fn library_and(track: Track) -> Vec<Track> {
+    library().into_iter().chain([track]).collect()
+}
+
+/// The level and the open leaf.
+fn place(vm: &ViewModel) -> (&[usize], Option<usize>) {
+    (&vm.nav.path, vm.nav.open)
+}
+
+#[test]
+fn an_update_keeps_the_open_album() {
+    let gears = loaded().navigate(Step::Open(0)).navigate(Step::Open(1));
+    assert_eq!(row_ids(&gears), ids(&[2, 3]));
+    let new = t(6, "Abba/Gold", "Abba", "Gold", 1);
+    let vm = updated(gears, library_and(new));
+    assert_eq!(place(&vm), (&[1][..], Some(1)), "Cream is second now");
+    assert_eq!(row_ids(&vm), ids(&[2, 3]));
+}
+
+#[test]
+fn an_update_finds_an_album_whose_folder_was_split() {
+    // One album, so the folder shows as "Zappa/Sheik".
+    let sheik = loaded().navigate(Step::Open(1));
+    assert_eq!(row_ids(&sheik), ids(&[4]));
+    let new = t(6, "Zappa/Apostrophe", "Zappa", "Apostrophe", 1);
+    let vm = updated(sheik, library_and(new));
+    assert_eq!(place(&vm), (&[1][..], Some(1)));
+    assert_eq!(row_ids(&vm), ids(&[4]));
+}
+
+#[test]
+fn an_update_goes_where_most_of_the_album_is() {
+    let album = |first: &str| {
+        vec![
+            t(1, "G", "A", first, 1),
+            t(2, "G", "A", "G", 2),
+            t(3, "G", "A", "G", 3),
+        ]
+    };
+    let lib = Arc::new(Library::new(album("G")));
+    let vm = ViewModel::default()
+        .set_library(lib, Utf8Path::new("/m"))
+        .navigate(Step::Mode(BrowseMode::Artists))
+        .navigate(Step::Open(0))
+        .navigate(Step::Open(0));
+    assert_eq!(row_ids(&vm), ids(&[1, 2, 3]));
+    // Track 1's album tag changes. The rest stays put.
+    let vm = updated(vm, album("Other"));
+    assert_eq!(row_ids(&vm), ids(&[2, 3]));
+}
+
+#[test]
+fn an_update_stops_at_the_last_level_left() {
+    let deep = vec![
+        t(1, "A/B/X", "A", "X", 1),
+        t(2, "A/B/Y", "A", "Y", 1),
+        t(3, "A/C", "A", "C", 1),
+        t(4, "Z", "Z", "Z", 1),
+    ];
+    let vm = ViewModel::default()
+        .set_library(Arc::new(Library::new(deep)), Utf8Path::new("/m"))
+        .navigate(Step::Open(0))
+        .navigate(Step::Open(0));
+    assert_eq!(vm.nav.entries(&vm.catalog), ["X", "Y"]);
+    let without_b = vec![
+        t(3, "A/C", "A", "C", 1),
+        t(5, "A/D", "A", "D", 1),
+        t(4, "Z", "Z", "Z", 1),
+    ];
+    let vm = updated(vm, without_b);
+    assert_eq!(place(&vm), (&[0][..], None));
+    assert_eq!(vm.nav.entries(&vm.catalog), ["C", "D"]);
+}
+
+#[test]
+fn an_update_keeps_the_selection_if_it_exists() {
+    let vm = loaded()
+        .navigate(Step::Open(0))
+        .navigate(Step::Open(1))
+        .navigate(Step::Select(1));
+    let vm = updated(vm, library());
+    assert_eq!(vm.nav.selected, Some(TrackId(3)));
+    let without_3 = library().into_iter().filter(|t| t.id != TrackId(3));
+    let vm = updated(vm, without_3.collect());
+    assert_eq!(vm.nav.selected, None);
+}
+
+#[test]
+fn an_update_leaves_playback_and_the_banner_alone() {
+    let before = ViewModel {
+        error_banner: Some("no sound".into()),
+        ..playing()
+    };
+    let vm = updated(before.clone(), two_format_tracks()[..4].to_vec());
+    assert_eq!(vm.library.len(), 4);
+    assert!(vm.is_playing);
+    assert_eq!(vm.current_track, before.current_track);
+    assert_eq!(vm.list, before.list);
+    assert_eq!(vm.error_banner, before.error_banner);
+}
+
+#[test]
+fn the_summary_lists_what_changed() {
+    let change = Change {
+        added: 6,
+        updated: 0,
+        removed: 1,
+    };
+    assert_eq!(
+        update_summary(2003, 0, change),
+        "2003 tracks (6 new, 1 removed)"
+    );
+    let updated = Change {
+        updated: 2,
+        ..Change::default()
+    };
+    assert_eq!(
+        update_summary(10, 1, updated),
+        "10 tracks, 1 files skipped (2 changed)"
+    );
+    assert_eq!(update_summary(10, 0, Change::default()), "10 tracks");
 }
