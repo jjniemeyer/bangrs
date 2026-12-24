@@ -1,10 +1,11 @@
 //! Reads the cover embedded in a file's tag.
 
 use bangrs_core::Cover;
-use image::{DynamicImage, load_from_memory};
+use image::{DynamicImage, ImageFormat, RgbaImage, load_from_memory};
 use lofty::picture::PictureType;
 use lofty::tag::Tag;
 use std::collections::HashMap;
+use std::io::{self, Cursor};
 
 /// The longest side of a stored cover, in pixels.
 pub const COVER_EDGE: u32 = 256;
@@ -52,4 +53,16 @@ pub fn fnv1a(data: &[u8]) -> u64 {
     data.iter().fold(FNV_OFFSET_BASIS, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
     })
+}
+
+/// A cover as PNG, at the size it is held in memory.
+pub fn encode_cover(cover: &Cover) -> io::Result<Vec<u8>> {
+    let (width, height) = cover.size();
+    let image = RgbaImage::from_raw(width, height, cover.rgba().to_vec())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(io::Error::other)?;
+    Ok(png.into_inner())
 }
