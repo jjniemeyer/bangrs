@@ -4,7 +4,8 @@ use bangrs_core::Track;
 use bangrs_scan::{FilesystemScanner, Scanner};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
-use lofty::tag::{ItemKey, Tag};
+use lofty::id3::v2::Id3v2Tag;
+use lofty::tag::{ItemKey, Tag, TagExt, TagType};
 use std::fs;
 use std::path::Path;
 
@@ -19,9 +20,20 @@ fn with_release(fixture: &str, to: &Path, id: &str) {
         .primary_tag()
         .cloned()
         .unwrap_or_else(|| Tag::new(file.primary_tag_type()));
-    assert!(tag.insert_text(ItemKey::MusicBrainzReleaseId, id.into()));
-    file.insert_tag(tag);
-    file.save_to_path(to, WriteOptions::default()).unwrap();
+    match tag.tag_type() {
+        // lofty drops this key when it turns a `Tag` into ID3v2, so write
+        // the frame itself, named as MusicBrainz Picard names it.
+        TagType::Id3v2 => {
+            let mut id3 = Id3v2Tag::from(tag);
+            id3.insert_user_text("MusicBrainz Album Id".into(), id.into());
+            id3.save_to_path(to, WriteOptions::default()).unwrap();
+        }
+        _ => {
+            assert!(tag.insert_text(ItemKey::MusicBrainzReleaseId, id.into()));
+            file.insert_tag(tag);
+            file.save_to_path(to, WriteOptions::default()).unwrap();
+        }
+    }
 }
 
 fn scan(dir: &Path) -> Vec<Track> {
