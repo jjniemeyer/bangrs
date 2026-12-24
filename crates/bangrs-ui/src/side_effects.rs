@@ -115,9 +115,8 @@ impl MainSideEffects {
         }
     }
 
-    /// Play on a listed row. Paused on the playing track's row, or the one
-    /// the list started at, it resumes. Otherwise it plays the listed
-    /// tracks from `row` on.
+    /// Play on a listed row. Paused on the playing track's row, it
+    /// resumes. Otherwise it plays the listed tracks from `row` on.
     pub fn play_from(&self, row: i32) {
         let vm = self.vm.lock().unwrap().clone();
         if vm.play_resumes() {

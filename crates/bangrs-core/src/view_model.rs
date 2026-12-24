@@ -32,8 +32,6 @@ pub struct ViewModel {
     /// The play list the UI last sent, followed through the events.
     /// `None` when no list is playing.
     pub list: Option<ListTally>,
-    /// The track the last list was started at.
-    pub started_at: Option<TrackId>,
     /// The album or folder the last list came from, in every format, so a
     /// format switch can find what follows.
     pub playing_from: Formats,
@@ -114,7 +112,6 @@ impl ViewModel {
             list_cover: self.shown_cover(),
             list_release: self.wanted_cover(),
             list: ListTally::new(tracks, start),
-            started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
         }
@@ -191,12 +188,9 @@ impl ViewModel {
     }
 
     /// Whether Play on the selected row resumes instead of starting it:
-    /// playback is paused, and the row is the playing track or the one the
-    /// list started at.
+    /// playback is paused, and the row is the playing track.
     pub fn play_resumes(&self) -> bool {
-        self.is_paused
-            && self.nav.selected.is_some()
-            && (self.nav.selected == self.started_at || self.nav.selected == self.current_track)
+        self.is_paused && self.nav.selected.is_some() && self.nav.selected == self.current_track
     }
 
     /// The preferred format's tracks on each side of the playing one.

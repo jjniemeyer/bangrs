@@ -452,7 +452,7 @@ fn play_sends_play_list_of_the_shown_tracks() {
 
 #[test]
 fn play_while_paused_resumes() {
-    // The list has moved on to v2 while v1, where it started, is selected.
+    // The list has moved on to v2, and the highlight with it.
     let h = Harness::new();
     h.play_vorbis();
     h.event(Event::PlaybackStarted {
