@@ -1,6 +1,7 @@
 // Minimal Slint UI — green agent can iterate.
 import {
-    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView
+    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView,
+    Switch
 } from "std-widgets.slint";
 
 export component MainWindow inherits Window {
@@ -68,6 +69,13 @@ export component MainWindow inherits Window {
                 width: 48px;
                 height: 48px;
                 image-fit: contain;
+            }
+            Switch {
+                text: "Download missing artwork";
+                checked <=> root.download-artwork;
+                toggled => {
+                    root.download-artwork-toggled(root.download-artwork);
+                }
             }
         }
 

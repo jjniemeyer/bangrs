@@ -3,10 +3,10 @@
 use crate::dispatcher::Dispatcher;
 use crate::side_effects::MainSideEffects;
 use bangrs_core::{Cover, ReleaseId};
-use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Weak, mpsc};
+use std::{fs, io};
 
 /// What the window needs to ask for covers.
 pub struct Artwork {
@@ -22,11 +22,21 @@ pub struct Setting(pub Option<PathBuf>);
 
 impl Setting {
     pub fn is_on(&self) -> bool {
-        false
+        self.0.as_ref().is_some_and(|p| p.exists())
     }
 
-    pub fn save(&self, _: bool) -> io::Result<()> {
-        Ok(())
+    pub fn save(&self, on: bool) -> io::Result<()> {
+        match (&self.0, on) {
+            (None, _) => Ok(()),
+            (Some(p), true) => {
+                p.parent().map_or(Ok(()), fs::create_dir_all)?;
+                fs::write(p, b"")
+            }
+            (Some(p), false) => match fs::remove_file(p) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        }
     }
 }
 
