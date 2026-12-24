@@ -870,3 +870,26 @@ fn the_button_stays_pause_between_tracks() {
     assert_eq!(h.enabled("Skip"), Some(true));
     assert_eq!(h.enabled("Previous"), Some(true));
 }
+
+#[test]
+fn the_highlight_moves_with_the_playing_track() {
+    let h = Harness::new();
+    h.play_vorbis();
+    assert_eq!(h.window.get_selected_row(), 0);
+    h.click("Skip");
+    h.event(started(24));
+    assert_eq!(h.window.get_selected_row(), 1, "after Skip");
+    h.click("Previous");
+    h.event(started(23));
+    assert_eq!(h.window.get_selected_row(), 0, "after Previous");
+}
+
+#[test]
+fn a_position_update_leaves_the_highlight_alone() {
+    // Ctrl+Space clears the list's highlight without a callback.
+    let h = Harness::new();
+    h.play_vorbis();
+    h.window.set_selected_row(-1);
+    h.event(Event::PositionUpdate { ms: 200 });
+    assert_eq!(h.window.get_selected_row(), -1);
+}

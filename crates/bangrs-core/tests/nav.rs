@@ -400,3 +400,21 @@ fn skip_is_enabled_while_playing_or_paused() {
     assert!(!playing().apply(&Event::PlaybackStopped).can_skip());
     assert!(!loaded().can_skip());
 }
+
+#[test]
+fn the_selection_follows_the_playing_track() {
+    let vm = playing().apply(&started(4));
+    assert_eq!(vm.selected_row(), 1, "the next track");
+    let vm = vm.navigate(Step::Select(2)).apply(&started(3));
+    assert_eq!(vm.selected_row(), 0, "even from another row");
+}
+
+#[test]
+fn the_selection_ignores_a_track_from_a_replaced_library() {
+    let other = Arc::new(Library::new(vec![t(9, "", "B", "Y", 1)]));
+    let vm = playing()
+        .set_library(other, Utf8Path::new("/m"))
+        .navigate(Step::Select(0))
+        .apply(&started(4));
+    assert_eq!(vm.nav.selected, Some(TrackId(9)));
+}
