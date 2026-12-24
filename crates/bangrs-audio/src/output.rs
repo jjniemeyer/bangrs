@@ -619,6 +619,79 @@ mod tests {
         assert_eq!(rig.short_reads(), 1, "a full read must not count");
     }
 
+    fn drain_i16(rig: &mut Rig, out: &mut [i16]) {
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            out,
+            f32_to_i16,
+        );
+    }
+
+    // 5000 samples need two passes through the 4096-sample scratch.
+    #[test]
+    fn drain_into_convert_fills_a_buffer_larger_than_its_scratch() {
+        let mut rig = Rig::new();
+        let data: Vec<f32> = (0..5000).map(|i| i as f32 / 5000.0).collect();
+        rig.push(&data);
+        let mut out = vec![7i16; 5000];
+        drain_i16(&mut rig, &mut out);
+        let want: Vec<i16> = data.iter().map(|&s| f32_to_i16(s)).collect();
+        assert_eq!(out, want);
+        assert_eq!(rig.short_reads(), 0);
+        assert_eq!(rig.occupied(), 0);
+    }
+
+    #[test]
+    fn drain_into_convert_starved_in_its_second_pass_counts_one_short_read() {
+        let mut rig = Rig::new();
+        let data: Vec<f32> = (0..4500).map(|i| i as f32 / 5000.0).collect();
+        rig.push(&data);
+        let mut out = vec![7i16; 5000];
+        drain_i16(&mut rig, &mut out);
+        let want: Vec<i16> = data.iter().map(|&s| f32_to_i16(s)).collect();
+        assert_eq!(out[..4500], want[..]);
+        assert!(out[4500..].iter().all(|&s| s == 0), "the tail is silence");
+        assert_eq!(rig.short_reads(), 1);
+    }
+
+    // Silence on an unsigned device is the midpoint, not 0.
+    #[test]
+    fn u16_silence_is_the_midpoint() {
+        assert_eq!(f32_to_u16(0.0), 32767);
+        assert_eq!(f32_to_u16(-1.0), 0);
+        assert_eq!(f32_to_u16(1.0), u16::MAX);
+    }
+
+    #[test]
+    fn drain_into_convert_pads_u16_with_midpoint_silence() {
+        let mut rig = Rig::new();
+        rig.push(&[1.0, -1.0]);
+        let mut out = [7u16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_u16,
+        );
+        assert_eq!(out, [u16::MAX, 0, 32767, 32767]);
+
+        rig.live.store(false, Ordering::Release);
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut out,
+            f32_to_u16,
+        );
+        assert_eq!(out, [32767; 4], "a stream that isn't live plays silence");
+    }
+
     #[test]
     fn buffered_samples_tracks_pushes() {
         let mut rig = Rig::new();
