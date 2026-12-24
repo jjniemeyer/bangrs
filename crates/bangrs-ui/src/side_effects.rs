@@ -146,10 +146,15 @@ impl MainSideEffects {
         }
     }
 
-    /// Copy the playback state and both covers into the window. The timer
-    /// in `main.rs` calls this after it applies engine events.
+    /// Copy the playback state and both covers into the window, and move
+    /// the highlight when the playing track changes. The timer in
+    /// `main.rs` calls this after it applies engine events.
     pub fn refresh(&self, w: &crate::MainWindow, vm: &ViewModel) {
+        let before = w.get_current_track_id();
         crate::bind(w, vm);
+        if w.get_current_track_id() != before {
+            w.set_selected_row(vm.selected_row());
+        }
         let mut now = self.covers.lock().unwrap();
         changed(&mut now.shown, vm.shown_cover())
             .into_iter()

@@ -55,6 +55,13 @@ impl ViewModel {
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
                 self.error_banner = None;
+                // The highlight follows playback. A list from a replaced
+                // library has no row to move it to.
+                self.nav.selected = self
+                    .library
+                    .get(*track_id)
+                    .map(|t| t.id)
+                    .or(self.nav.selected);
             }
             Event::PlaybackPaused => {
                 self.is_playing = false;
