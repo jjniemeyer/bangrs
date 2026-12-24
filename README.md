@@ -32,9 +32,23 @@ cargo run -p bangrs-ui              # debug build
 cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep tree is large)
 ```
 
-1. Click **Pick Library** and choose a folder containing audio files.
+1. Click **Pick Library** and choose a folder containing audio files. Next
+   time, bangrs opens it by itself.
 2. Browse by **Folders** or **Artists** on the left; the open album's tracks show on the right.
 3. Select a track and press **Play**. The album plays from there to its end. While it plays, the button reads **Pause**. To switch to another track, press **Pause**, select the track and press **Play**. **Previous** goes back a track, or restarts this one after 3 seconds. **Skip** goes to the next one.
+
+## Your library
+
+bangrs reads a folder once and saves the result, so it opens at once from
+then on. Each time, it checks the folder and reads only new or changed files.
+
+- **Rescan** reads every file again. Use it if a change doesn't show up, for
+  example after a tag editor that keeps the file's date.
+- **An unplugged drive** doesn't empty your library. bangrs says the folder
+  can't be read, and keeps what it has.
+- **Where it is kept**: `~/.cache/bangrs` on Linux, or your system's cache
+  folder elsewhere. It is safe to delete: the next launch scans again. Your
+  music files are never changed.
 
 ## Missing artwork
 
