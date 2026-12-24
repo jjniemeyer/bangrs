@@ -80,6 +80,13 @@ fn open_track(track: &Track) -> Result<ActiveTrack, String> {
     })
 }
 
+impl ActiveTrack {
+    /// How far decoding is into the track.
+    fn position_ms(&self) -> u64 {
+        self.frames_played.saturating_mul(1000) / u64::from(self.sample_rate.max(1))
+    }
+}
+
 enum DecodeStep {
     Wrote,
     EndOfStream,
@@ -208,6 +215,9 @@ pub const REOPEN_ATTEMPTS: usize = 5;
 /// The pause after each reopen, so a missing device isn't hammered, and
 /// how long a reopened output must stay up before the count starts over.
 const REOPEN_PAUSE: Duration = Duration::from_millis(200);
+
+/// `Previous` restarts a track that is further in than this.
+const RESTART_AFTER_MS: u64 = 3_000;
 
 /// Reopen attempts made in a row, and when the next may run.
 struct Reopen {
@@ -384,30 +394,68 @@ fn drain<O: Output>(output: &O) {
     }
 }
 
-/// Take tracks off the front of `upcoming` until one starts. Sends
-/// `TrackFailed` for each that can't and `PlaybackStarted` for the one
-/// that does. `Ok(None)`: the list is over.
-fn open_next<D: Device>(
+/// The play list and where the engine is in it.
+#[derive(Default)]
+struct Playing {
+    tracks: Vec<TrackId>,
+    current_index: usize,
+}
+
+impl Playing {
+    /// The indices to try, in order, to move forward.
+    fn after(&self) -> Vec<usize> {
+        (self.current_index + 1..self.tracks.len()).collect()
+    }
+
+    /// The indices to try, in order, for `Previous`: the earlier ones,
+    /// nearest first, unless restarting. Then this one and those after it.
+    fn previous(&self, restart: bool) -> Vec<usize> {
+        let here = self.current_index;
+        (0..here)
+            .rev()
+            .filter(|_| !restart)
+            .chain(here..self.tracks.len())
+            .collect()
+    }
+
+    /// Replace everything around the current track.
+    fn set_around(&mut self, before: Vec<TrackId>, after: Vec<TrackId>) {
+        let current = self.tracks.get(self.current_index).copied();
+        self.current_index = before.len();
+        self.tracks = before.into_iter().chain(current).chain(after).collect();
+    }
+}
+
+/// Try `indices` in order until a track starts. Sends `TrackFailed` for
+/// each that can't and `PlaybackStarted` for the one that does.
+/// `Ok(None)`: none did.
+fn open_first<D: Device>(
     device: &mut D,
     output: &mut D::Out,
     library: &Library,
-    upcoming: &mut VecDeque<TrackId>,
+    playing: &mut Playing,
+    indices: impl IntoIterator<Item = usize>,
     tx: &Sender<Event>,
 ) -> Result<Option<ActiveTrack>, AudioError> {
-    std::iter::from_fn(|| upcoming.pop_front())
-        .find_map(|id| match prepare(device, output, library, id) {
-            Ok(at) => {
-                let _ = tx.send(Event::PlaybackStarted { track_id: id });
-                Some(Ok(at))
+    indices
+        .into_iter()
+        .find_map(|index| {
+            let id = *playing.tracks.get(index)?;
+            match prepare(device, output, library, id) {
+                Ok(track) => {
+                    playing.current_index = index;
+                    let _ = tx.send(Event::PlaybackStarted { track_id: id });
+                    Some(Ok(track))
+                }
+                Err(Skip::Track(reason)) => {
+                    let _ = tx.send(Event::TrackFailed {
+                        track_id: id,
+                        reason,
+                    });
+                    None
+                }
+                Err(Skip::Fatal(e)) => Some(Err(e)),
             }
-            Err(Skip::Track(reason)) => {
-                let _ = tx.send(Event::TrackFailed {
-                    track_id: id,
-                    reason,
-                });
-                None
-            }
-            Err(Skip::Fatal(e)) => Some(Err(e)),
         })
         .transpose()
 }
@@ -426,10 +474,11 @@ fn refill_target<O: Output>(output: &O) -> usize {
 /// starts atomically. The UI-facing summary of this state is
 /// `ViewModel::{is_playing, is_paused}`, derived from emitted `Event`s.
 ///
-/// `upcoming` holds the tracks of the play list after `active`. When the
-/// active track finishes decoding, the next one opens and fills the same
-/// buffer, so nothing is cut. `Play(id)` is a list of one. A list looks its
-/// tracks up in the library it was sent with, so it plays on after a swap.
+/// `playing` holds the whole play list and the index of `active` in it, so
+/// `Previous` can go back. When the active track finishes decoding, the
+/// next one opens and fills the same buffer, so nothing is cut. `Play(id)`
+/// is a list of one. A list looks its tracks up in the library it was sent
+/// with, so it plays on after a swap.
 pub fn run_with<D: Device>(
     mut device: D,
     mut library: Arc<Library>,
@@ -446,7 +495,7 @@ pub fn run_with<D: Device>(
     };
 
     let mut active: Option<ActiveTrack> = None;
-    let mut upcoming: VecDeque<TrackId> = VecDeque::new();
+    let mut playing = Playing::default();
     let mut list_library = library.clone();
     let mut paused = false;
     let mut last_position_emit = Instant::now();
@@ -481,20 +530,65 @@ pub fn run_with<D: Device>(
                 output.clear();
                 position.store(0, Ordering::Relaxed);
                 paused = false;
-                upcoming = tracks.into_iter().skip(start).collect();
                 list_library = library.clone();
-                active =
-                    match open_next(&mut device, &mut output, &list_library, &mut upcoming, &tx) {
+                playing = Playing {
+                    tracks,
+                    current_index: start,
+                };
+                let indices = start..playing.tracks.len();
+                active = match open_first(
+                    &mut device,
+                    &mut output,
+                    &list_library,
+                    &mut playing,
+                    indices,
+                    &tx,
+                ) {
+                    Ok(next) => next,
+                    Err(e) => {
+                        let _ = tx.send(Event::FatalError(e.to_string()));
+                        return;
+                    }
+                };
+            }
+            // A start past the end, or `Play`, which became a list above.
+            Ok(Command::PlayList { .. } | Command::Play(_)) => {}
+            Ok(Command::SetList { before, after }) => {
+                if active.is_some() {
+                    playing.set_around(before, after);
+                    list_library = library.clone();
+                }
+            }
+            Ok(step @ (Command::Next | Command::Previous)) => {
+                if let Some(track) = active.take() {
+                    let indices = match step {
+                        Command::Next => playing.after(),
+                        _ => playing.previous(track.position_ms() > RESTART_AFTER_MS),
+                    };
+                    reopen = Reopen::fresh();
+                    output.clear();
+                    position.store(0, Ordering::Relaxed);
+                    paused = false;
+                    watching = false;
+                    active = match open_first(
+                        &mut device,
+                        &mut output,
+                        &list_library,
+                        &mut playing,
+                        indices,
+                        &tx,
+                    ) {
                         Ok(next) => next,
                         Err(e) => {
                             let _ = tx.send(Event::FatalError(e.to_string()));
                             return;
                         }
                     };
+                    if active.is_none() {
+                        let _ = tx.send(Event::PlaybackStopped);
+                    }
+                }
             }
-            // A start past the end, or `Play`, which became a list above.
-            Ok(Command::PlayList { .. } | Command::Play(_)) => {}
-            Ok(Command::SetList { .. } | Command::Next | Command::Previous) => {}
             Ok(Command::Pause) => {
                 if active.is_some() && !paused {
                     paused = true;
@@ -508,7 +602,7 @@ pub fn run_with<D: Device>(
                 }
             }
             Ok(Command::Stop) => {
-                upcoming.clear();
+                playing = Playing::default();
                 if active.take().is_some() {
                     output.clear();
                     paused = false;
@@ -526,7 +620,7 @@ pub fn run_with<D: Device>(
         // Also while stopped or paused: dropping a dead stream stops
         // cpal's worker from spinning.
         if let Health::GaveUp(reason) = check_output(&mut device, &mut output, &mut reopen) {
-            upcoming.clear();
+            playing = Playing::default();
             paused = false;
             position.store(0, Ordering::Relaxed);
             if active.take().is_some() {
@@ -552,7 +646,15 @@ pub fn run_with<D: Device>(
                 },
             };
             let _ = tx.send(finished);
-            active = match open_next(&mut device, &mut output, &list_library, &mut upcoming, &tx) {
+            let indices = playing.after();
+            active = match open_first(
+                &mut device,
+                &mut output,
+                &list_library,
+                &mut playing,
+                indices,
+                &tx,
+            ) {
                 Ok(next) => next,
                 Err(e) => {
                     let _ = tx.send(Event::FatalError(e.to_string()));
@@ -586,7 +688,7 @@ pub fn run_with<D: Device>(
         }
 
         if let Some(at) = active.as_ref() {
-            let ms = at.frames_played.saturating_mul(1000) / at.sample_rate.max(1) as u64;
+            let ms = at.position_ms();
             position.store(ms, Ordering::Relaxed);
             if last_position_emit.elapsed() >= Duration::from_millis(200) {
                 let _ = tx.send(Event::PositionUpdate { ms });
