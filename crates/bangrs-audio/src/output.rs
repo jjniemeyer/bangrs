@@ -1,5 +1,5 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, Stream};
+use cpal::{BufferSize, SampleFormat, Stream, SupportedBufferSize};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -124,6 +124,28 @@ const RING_CAPACITY: usize = 1 << 17;
 /// stalled and waiting longer won't help.
 const DISCARD_WAIT: Duration = Duration::from_millis(250);
 
+/// The device period to ask for at 48 kHz, in frames: about 21 ms.
+const PERIOD_AT_48K: u64 = 1024;
+
+/// The period to open a stream at `rate_hz` with: about 21 ms, kept
+/// within what the device supports.
+///
+/// cpal makes the device buffer two periods. Left to its default, the
+/// PipeWire ALSA device picks a period of about 5 ms at 192 kHz and 10 ms
+/// at 48 kHz, whatever PipeWire's own cycle is. PipeWire takes a whole
+/// cycle at a time, 21 ms at its usual quantum of 1024, so the 10 ms
+/// buffer at 192 kHz underran a few times a minute. Two periods of 21 ms
+/// hold a cycle of up to 43 ms.
+pub fn period_for(rate_hz: u32, supported: &SupportedBufferSize) -> BufferSize {
+    let wanted = u64::from(rate_hz) * PERIOD_AT_48K / 48_000;
+    match *supported {
+        SupportedBufferSize::Range { min, max } if min <= max => {
+            BufferSize::Fixed(u32::try_from(wanted).unwrap_or(max).clamp(min, max))
+        }
+        _ => BufferSize::Default,
+    }
+}
+
 pub struct CpalOutput {
     /// Engine-thread half of the SPSC ring. The consumer half lives inside the
     /// device callback closure; there is no shared cell and therefore no lock.
@@ -174,16 +196,57 @@ impl CpalOutput {
             .default_output_config()
             .map_err(|e| AudioError::Output(e.to_string()))?;
         let sample_format = format_override.unwrap_or(supported.sample_format());
-        let channels = supported.channels();
+        if !matches!(
+            sample_format,
+            SampleFormat::F32 | SampleFormat::I16 | SampleFormat::U16
+        ) {
+            return Err(AudioError::UnsupportedFormat(format!(
+                "sample format {sample_format:?}"
+            )));
+        }
+        let period = *supported.buffer_size();
         let mut config: cpal::StreamConfig = supported.into();
         if let Some(rate) = rate_override_hz {
             config.sample_rate = rate;
         }
-        let sample_rate = config.sample_rate;
+        let sized = cpal::StreamConfig {
+            buffer_size: period_for(config.sample_rate, &period),
+            ..config
+        };
 
+        // A device may refuse the period it said it supports. Its own
+        // default is better than no sound.
+        let (output, stream) = Self::build(&device, sized, sample_format)
+            .or_else(|e| match sized.buffer_size {
+                BufferSize::Default => Err(e),
+                asked => {
+                    tracing::warn!("no stream with {asked:?}, using the device default: {e}");
+                    Self::build(&device, config, sample_format)
+                }
+            })
+            .map_err(|e| AudioError::Output(e.to_string()))?;
+
+        // The stream runs from here, but `live` is still false: the callback
+        // writes silence rather than draining, so the engine can prefill the
+        // ring before any real audio is pulled. `start()` flips it.
+        // Do NOT defer `play()` to `start()`: `clear()` relies on callbacks
+        // firing while not live to service the `discard` flag.
+        stream
+            .play()
+            .map_err(|e| AudioError::Output(e.to_string()))?;
+
+        Ok((output, stream))
+    }
+
+    /// Build one stream on `device` with its own ring.
+    fn build(
+        device: &cpal::Device,
+        config: cpal::StreamConfig,
+        sample_format: SampleFormat,
+    ) -> Result<(Self, Stream), cpal::Error> {
         // `Consumer` is not `Clone`: it moves into whichever match arm is
         // taken.
-        let (output, mut consumer) = Self::ring(sample_rate, channels);
+        let (output, mut consumer) = Self::ring(config.sample_rate, config.channels);
         let (live, discard, health) = (
             output.live.clone(),
             output.discard.clone(),
@@ -242,22 +305,12 @@ impl CpalOutput {
                 None,
             ),
             other => {
-                return Err(AudioError::UnsupportedFormat(format!(
-                    "sample format {other:?}"
-                )));
+                return Err(cpal::Error::with_message(
+                    cpal::ErrorKind::UnsupportedConfig,
+                    format!("sample format {other:?}"),
+                ));
             }
-        }
-        .map_err(|e| AudioError::Output(e.to_string()))?;
-
-        // The stream runs from here, but `live` is still false: the callback
-        // writes silence rather than draining, so the engine can prefill the
-        // ring before any real audio is pulled. `start()` flips it.
-        // Do NOT defer `play()` to `start()`: `clear()` relies on callbacks
-        // firing while not live to service the `discard` flag.
-        stream
-            .play()
-            .map_err(|e| AudioError::Output(e.to_string()))?;
-
+        }?;
         Ok((output, stream))
     }
 
@@ -919,6 +972,38 @@ mod tests {
                 assert_eq!(note_error(kind, &health), Severity::Recovered, "{kind:?}")
             });
         assert!(!health.failed());
+    }
+
+    #[test]
+    fn the_period_is_about_21_ms_at_every_rate() {
+        let any = SupportedBufferSize::Range {
+            min: 16,
+            max: 262_144,
+        };
+        let periods = [44_100, 48_000, 96_000, 192_000].map(|rate| period_for(rate, &any));
+        assert_eq!(
+            periods,
+            [940, 1024, 2048, 4096].map(BufferSize::Fixed),
+            "1024 frames at 48 kHz, scaled with the rate"
+        );
+    }
+
+    #[test]
+    fn the_period_stays_within_what_the_device_supports() {
+        let narrow = SupportedBufferSize::Range {
+            min: 256,
+            max: 2048,
+        };
+        assert_eq!(period_for(192_000, &narrow), BufferSize::Fixed(2048));
+        assert_eq!(period_for(8_000, &narrow), BufferSize::Fixed(256));
+    }
+
+    #[test]
+    fn a_device_that_names_no_range_keeps_its_default_period() {
+        assert_eq!(
+            period_for(48_000, &SupportedBufferSize::Unknown),
+            BufferSize::Default
+        );
     }
 
     #[test]
