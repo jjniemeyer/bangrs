@@ -11,6 +11,9 @@ export component MainWindow inherits Window {
 
     in-out property <bool> is-playing: false;
     in-out property <bool> is-paused: false;
+    // The combined button reads Pause, and Previous and Skip are enabled.
+    in-out property <bool> shows-pause: false;
+    in-out property <bool> can-skip: false;
     in-out property <int>  current-track-id: -1;
     in-out property <int>  position-ms: 0;
     in-out property <[StandardListViewItem]> tracks: [];
@@ -35,6 +38,8 @@ export component MainWindow inherits Window {
     callback play-clicked();
     callback pause-clicked();
     callback stop-clicked();
+    callback previous-clicked();
+    callback skip-clicked();
     callback selection-changed(int); // row index, fires on every selection
     callback track-activated(int);   // row index, fires only on explicit activation
     callback mode-chosen(int);       // 0 = Folders, 1 = Artists

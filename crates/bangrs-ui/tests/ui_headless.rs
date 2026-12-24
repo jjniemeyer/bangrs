@@ -787,3 +787,73 @@ fn a_dead_worker_does_no_harm() {
     h.click("Zappa/Sheik");
     assert_eq!(h.rows(), ["Zappa — s1"]);
 }
+
+// ----- skipBack -----
+
+impl Harness {
+    /// Whether the button labelled `label` is enabled. `None` when there
+    /// is no such button.
+    fn enabled(&self, label: &str) -> Option<bool> {
+        self.find(label).iter().find_map(|e| e.accessible_enabled())
+    }
+}
+
+#[test]
+fn previous_and_skip_send_their_commands() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.click("Previous");
+    h.click("Skip");
+    assert_eq!(h.sent(), [Command::Previous, Command::Next]);
+}
+
+#[test]
+fn previous_and_skip_are_disabled_when_stopped() {
+    let h = Harness::new();
+    h.load_shelf();
+    assert_eq!(h.enabled("Previous"), Some(false));
+    assert_eq!(h.enabled("Skip"), Some(false));
+}
+
+#[test]
+fn the_button_reads_pause_while_playing() {
+    let h = Harness::new();
+    h.play_vorbis();
+    assert!(h.find("Play").is_empty());
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
+}
+
+#[test]
+fn another_row_while_playing_reads_play_and_starts_it() {
+    let h = Harness::new();
+    h.play_vorbis();
+    assert!(h.find("Play").is_empty());
+    h.click("A — v3");
+    h.click("Play");
+    assert_eq!(h.plays(), vec![25]);
+}
+
+#[test]
+fn the_button_stays_pause_after_the_list_moves_on() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::TrackEnded {
+        track_id: TrackId(23),
+    });
+    h.event(started(24));
+    assert!(h.find("Play").is_empty());
+    assert!(!h.find("Pause").is_empty());
+}
+
+#[test]
+fn the_button_stays_pause_between_tracks() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::TrackEnded {
+        track_id: TrackId(23),
+    });
+    assert!(h.find("Play").is_empty());
+    assert_eq!(h.enabled("Skip"), Some(true));
+    assert_eq!(h.enabled("Previous"), Some(true));
+}

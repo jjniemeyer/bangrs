@@ -22,6 +22,8 @@ use bangrs_core::{TrackId, ViewModel};
 pub fn bind(window: &MainWindow, vm: &ViewModel) {
     window.set_is_playing(vm.is_playing);
     window.set_is_paused(vm.is_paused);
+    window.set_shows_pause(vm.shows_pause());
+    window.set_can_skip(vm.can_skip());
     window.set_current_track_id(vm.current_track.map(|TrackId(id)| id as i32).unwrap_or(-1));
     window.set_position_ms(vm.position_ms as i32);
     window.set_error_banner(vm.error_banner.clone().unwrap_or_default().into());
