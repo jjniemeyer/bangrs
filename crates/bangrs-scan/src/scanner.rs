@@ -1,6 +1,6 @@
 use crate::cover::{Covers, cover_of};
 use crate::error::ScanError;
-use bangrs_core::{AudioFormat, Track, TrackId};
+use bangrs_core::{AudioFormat, ReleaseId, Track, TrackId};
 use camino::Utf8PathBuf;
 use lofty::file::AudioFile;
 use lofty::file::{FileType, TaggedFile, TaggedFileExt};
@@ -76,7 +76,9 @@ fn probe(path: &Path, counter: &AtomicU64, covers: &mut Covers) -> Result<Track,
             .map(str::to_string),
         format: format_of(tagged.file_type()),
         cover: tag.and_then(|t| cover_of(t, covers)),
-        release: None,
+        release: tag
+            .and_then(|t| t.get_string(ItemKey::MusicBrainzReleaseId))
+            .and_then(ReleaseId::parse),
     })
 }
 

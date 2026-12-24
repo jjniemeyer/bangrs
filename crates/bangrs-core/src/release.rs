@@ -7,8 +7,15 @@ pub struct ReleaseId(pub u128);
 
 impl ReleaseId {
     /// Accepts only the 8-4-4-4-12 hexadecimal form.
-    pub fn parse(_: &str) -> Option<Self> {
-        None
+    pub fn parse(s: &str) -> Option<Self> {
+        let fits = |(i, b): (usize, u8)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        };
+        let valid = s.len() == 36 && s.bytes().enumerate().all(fits);
+        valid
+            .then(|| u128::from_str_radix(&s.replace('-', ""), 16).ok())?
+            .map(Self)
     }
 }
 
