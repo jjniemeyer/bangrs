@@ -17,7 +17,7 @@ pub fn album_position(track: &Track) -> (u32, u32) {
     )
 }
 
-/// The tracks for `Command::SetUpcoming` when the user switches format
+/// The `after` of `Command::SetList` when the user switches format
 /// while `current` plays: every track of `album` (the album in the new
 /// format, in play order) whose position comes after `current`'s.
 pub fn upcoming_after<'a>(
@@ -72,8 +72,9 @@ impl ListTally {
             })
     }
 
-    /// After `Command::SetUpcoming(upcoming)` while `current` plays: the
-    /// list now ends with `upcoming`, or with `current` if it is empty.
+    /// After a `Command::SetList` whose `after` is `upcoming`, while
+    /// `current` plays: the list now ends with `upcoming`, or with
+    /// `current` if it is empty.
     pub fn set_upcoming(self, upcoming: &[TrackId], current: TrackId) -> Self {
         Self {
             last: upcoming.last().copied().unwrap_or(current),

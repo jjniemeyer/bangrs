@@ -474,13 +474,26 @@ fn another_row_while_paused_starts_there() {
 }
 
 #[test]
-fn format_switch_while_playing_sends_set_upcoming() {
+fn format_switch_while_playing_sends_both_sides() {
     let h = Harness::new();
     h.play_vorbis();
+    h.event(started(24));
     h.window.invoke_format_chosen("MP3".into());
-    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[22]))]);
+    assert_eq!(
+        h.sent(),
+        [Command::SetList {
+            before: ids(&[21]),
+            after: ids(&[]),
+        }]
+    );
     h.window.invoke_format_chosen("Vorbis".into());
-    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[24, 25]))]);
+    assert_eq!(
+        h.sent(),
+        [Command::SetList {
+            before: ids(&[23]),
+            after: ids(&[25]),
+        }]
+    );
 }
 
 #[test]

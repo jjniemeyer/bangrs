@@ -494,12 +494,7 @@ pub fn run_with<D: Device>(
             }
             // A start past the end, or `Play`, which became a list above.
             Ok(Command::PlayList { .. } | Command::Play(_)) => {}
-            Ok(Command::SetUpcoming(next)) => {
-                if active.is_some() {
-                    upcoming = next.into();
-                    list_library = library.clone();
-                }
-            }
+            Ok(Command::SetList { .. } | Command::Next | Command::Previous) => {}
             Ok(Command::Pause) => {
                 if active.is_some() && !paused {
                     paused = true;

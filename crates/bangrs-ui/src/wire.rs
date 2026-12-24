@@ -53,6 +53,6 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
 
     window.on_format_chosen(move |label| {
         fx.navigate(Step::Format(label.to_string()));
-        fx.send_upcoming();
+        fx.send_around();
     });
 }

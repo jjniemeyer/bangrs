@@ -312,29 +312,6 @@ fn playing() -> ViewModel {
 }
 
 #[test]
-fn upcoming_continues_the_album_in_the_new_format() {
-    let vm = playing().navigate(Step::Format("MP3".into()));
-    assert_eq!(vm.upcoming(), Some(ids(&[2])));
-}
-
-#[test]
-fn upcoming_comes_from_the_playing_album_not_the_open_one() {
-    let vm = playing()
-        .navigate(Step::Mode(BrowseMode::Artists))
-        .navigate(Step::Format("MP3".into()));
-    assert_eq!(row_ids(&vm), ids(&[]));
-    assert_eq!(vm.upcoming(), Some(ids(&[2])));
-}
-
-#[test]
-fn upcoming_is_none_when_stopped_or_after_a_swap() {
-    assert_eq!(playing().apply(&Event::PlaybackStopped).upcoming(), None);
-    let other = Arc::new(Library::new(vec![t(9, "B", "B", "Y", 1)]));
-    let vm = playing().set_library(other, Utf8Path::new("/m"));
-    assert_eq!(vm.upcoming(), None);
-}
-
-#[test]
 fn play_resumes_only_when_paused_on_the_started_row() {
     assert!(!playing().play_resumes());
     let paused = playing().apply(&Event::PlaybackPaused);

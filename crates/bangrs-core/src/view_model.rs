@@ -1,9 +1,9 @@
-use crate::browse::{Formats, choose};
+use crate::browse::Formats;
 use crate::cover::Cover;
 use crate::event::Event;
 use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
-use crate::play_order::{ListTally, Tally, upcoming_after};
+use crate::play_order::{ListTally, Tally};
 use crate::release::ReleaseId;
 use camino::Utf8Path;
 use std::collections::HashMap;
@@ -186,15 +186,7 @@ impl ViewModel {
     pub fn around(&self) -> Option<(Vec<TrackId>, Vec<TrackId>)> {
         None
     }
-    /// What follows the playing track in the preferred format. `None` when
-    /// nothing plays, or the playing track isn't in the loaded library.
-    pub fn upcoming(&self) -> Option<Vec<TrackId>> {
-        let current = self.library.get(self.current_track?)?;
-        let (_, ids) = choose(&self.playing_from, self.nav.format)?;
-        let album = ids.iter().filter_map(|&id| self.library.get(id));
-        Some(upcoming_after(album, current))
-    }
-    /// The UI sent `Command::SetUpcoming(upcoming)`.
+    /// The UI sent `Command::SetList` whose `after` is `upcoming`.
     pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {
         self.list = match (self.list.take(), self.current_track) {
             (Some(t), Some(current)) => Some(t.set_upcoming(upcoming, current)),

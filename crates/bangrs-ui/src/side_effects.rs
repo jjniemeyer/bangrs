@@ -134,13 +134,14 @@ impl MainSideEffects {
         }
     }
 
-    /// After a format switch: the playing track finishes, then its album
-    /// goes on in the new format. Sends nothing when nothing plays.
-    pub fn send_upcoming(&self) {
+    /// After a format switch: the playing track finishes, and its album
+    /// goes on in the new format, both ways. Sends nothing when nothing
+    /// plays.
+    pub fn send_around(&self) {
         let vm = self.vm.lock().unwrap().clone();
-        if let Some(upcoming) = vm.upcoming() {
-            *self.vm.lock().unwrap() = vm.set_upcoming(&upcoming);
-            let _ = self.link.lock().unwrap().handle.set_upcoming(upcoming);
+        if let Some((before, after)) = vm.around() {
+            *self.vm.lock().unwrap() = vm.set_upcoming(&after);
+            let _ = self.link.lock().unwrap().handle.set_list(before, after);
         }
     }
 

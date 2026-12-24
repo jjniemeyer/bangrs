@@ -28,8 +28,14 @@ impl PlayerHandle {
     pub fn play_list(&self, tracks: Vec<TrackId>, start: usize) -> Result<(), HandleError> {
         send(&self.tx, Command::PlayList { tracks, start })
     }
-    pub fn set_upcoming(&self, upcoming: Vec<TrackId>) -> Result<(), HandleError> {
-        send(&self.tx, Command::SetUpcoming(upcoming))
+    pub fn set_list(&self, _before: Vec<TrackId>, _after: Vec<TrackId>) -> Result<(), HandleError> {
+        Ok(())
+    }
+    pub fn next(&self) -> Result<(), HandleError> {
+        Ok(())
+    }
+    pub fn previous(&self) -> Result<(), HandleError> {
+        Ok(())
     }
     pub fn pause(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Pause)
@@ -122,12 +128,24 @@ mod tests {
     }
 
     #[test]
-    fn set_upcoming_sends_set_upcoming_command() {
+    fn set_list_sends_set_list_command() {
         let (h, rx) = fresh_handle();
-        h.set_upcoming(vec![TrackId(7)]).unwrap();
+        h.set_list(vec![TrackId(6)], vec![TrackId(7)]).unwrap();
         assert_eq!(
             rx.try_recv().unwrap(),
-            Command::SetUpcoming(vec![TrackId(7)])
+            Command::SetList {
+                before: vec![TrackId(6)],
+                after: vec![TrackId(7)],
+            }
         );
+    }
+
+    #[test]
+    fn next_and_previous_send_their_commands() {
+        let (h, rx) = fresh_handle();
+        h.next().unwrap();
+        h.previous().unwrap();
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert_eq!(sent, [Command::Next, Command::Previous]);
     }
 }
