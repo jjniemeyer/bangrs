@@ -760,6 +760,64 @@ mod tests {
         assert_eq!(output.health().short_reads(), 0);
     }
 
+    /// Stand in for the device: call the data callback every millisecond
+    /// until `stop` is set.
+    fn pump(
+        mut consumer: Consumer<f32>,
+        output: &CpalOutput,
+        stop: Arc<AtomicBool>,
+    ) -> std::thread::JoinHandle<()> {
+        let (live, discard, health) = (
+            output.live.clone(),
+            output.discard.clone(),
+            output.health.clone(),
+        );
+        std::thread::spawn(move || {
+            let mut out = [0.0f32; 64];
+            while !stop.load(Ordering::Acquire) {
+                drain_into(
+                    &mut consumer,
+                    &live,
+                    &discard,
+                    &health.short_reads,
+                    &mut out,
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    }
+
+    // The engine prefills right after `clear`. A discard still pending
+    // then would throw the start of the new track away.
+    #[test]
+    fn clear_leaves_no_discard_pending_for_what_is_written_next() {
+        let (mut output, consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 100_000]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let device = pump(consumer, &output, stop.clone());
+
+        output.clear();
+        let pending = output.discard.load(Ordering::Acquire);
+        let buffered = output.buffered_samples();
+        stop.store(true, Ordering::Release);
+        device.join().unwrap();
+        assert!(
+            !pending,
+            "the discard was still pending when clear returned"
+        );
+        assert_eq!(buffered, 0);
+    }
+
+    // Nothing to discard, and no callback to wait for.
+    #[test]
+    fn clear_on_an_empty_ring_asks_for_no_discard() {
+        let (mut output, _consumer) = CpalOutput::ring(48_000, 2);
+        output.start();
+        output.clear();
+        assert!(!output.is_live());
+        assert!(!output.discard.load(Ordering::Acquire));
+    }
+
     #[test]
     fn clear_empties_the_ring_at_the_next_callback() {
         let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
