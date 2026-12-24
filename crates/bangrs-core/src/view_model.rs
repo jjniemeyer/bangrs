@@ -172,6 +172,20 @@ impl ViewModel {
     pub fn play_resumes(&self) -> bool {
         self.is_paused && self.started_at.is_some() && self.nav.selected == self.started_at
     }
+    /// Whether the combined button reads Pause.
+    pub fn shows_pause(&self) -> bool {
+        false
+    }
+
+    /// Whether Previous and Skip are enabled.
+    pub fn can_skip(&self) -> bool {
+        false
+    }
+
+    /// The preferred format's tracks on each side of the playing one.
+    pub fn around(&self) -> Option<(Vec<TrackId>, Vec<TrackId>)> {
+        None
+    }
     /// What follows the playing track in the preferred format. `None` when
     /// nothing plays, or the playing track isn't in the loaded library.
     pub fn upcoming(&self) -> Option<Vec<TrackId>> {

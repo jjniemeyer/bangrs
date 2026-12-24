@@ -32,6 +32,15 @@ pub fn upcoming_after<'a>(
         .collect()
 }
 
+/// The other side of `upcoming_after`: every track of `album` whose
+/// position comes before `current`'s.
+pub fn played_before<'a>(
+    _album: impl IntoIterator<Item = &'a Track>,
+    _current: &Track,
+) -> Vec<TrackId> {
+    Vec::new()
+}
+
 /// One play list, followed on the UI side through the engine's events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListTally {
@@ -194,6 +203,14 @@ mod tests {
             .collect();
         let current = track(77, Some(1), Some(2));
         assert_eq!(upcoming_after(&gap, &current), ids(&[13, 14]));
+    }
+
+    #[test]
+    fn played_before_lists_the_tracks_ahead_of_current() {
+        let current = track(77, Some(2), Some(1));
+        assert_eq!(played_before(&album(), &current), ids(&[10, 11, 12]));
+        let first = track(77, Some(1), Some(1));
+        assert_eq!(played_before(&album(), &first), ids(&[]));
     }
 
     #[test]

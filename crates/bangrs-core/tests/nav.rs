@@ -341,3 +341,89 @@ fn play_resumes_only_when_paused_on_the_started_row() {
     assert!(paused.play_resumes());
     assert!(!paused.navigate(Step::Select(1)).play_resumes());
 }
+
+#[test]
+fn around_continues_the_album_in_the_new_format() {
+    let vm = playing().navigate(Step::Format("MP3".into()));
+    assert_eq!(vm.around(), Some((ids(&[]), ids(&[2]))));
+}
+
+#[test]
+fn around_comes_from_the_playing_album_not_the_open_one() {
+    let vm = playing()
+        .navigate(Step::Mode(BrowseMode::Artists))
+        .navigate(Step::Format("MP3".into()));
+    assert_eq!(row_ids(&vm), ids(&[]));
+    assert_eq!(vm.around(), Some((ids(&[]), ids(&[2]))));
+}
+
+#[test]
+fn around_is_none_when_stopped_or_after_a_swap() {
+    assert_eq!(playing().apply(&Event::PlaybackStopped).around(), None);
+    let other = Arc::new(Library::new(vec![t(9, "B", "B", "Y", 1)]));
+    let vm = playing().set_library(other, Utf8Path::new("/m"));
+    assert_eq!(vm.around(), None);
+}
+
+#[test]
+fn around_lists_both_sides() {
+    let second = playing().apply(&started(4));
+    let mp3 = second.navigate(Step::Format("MP3".into()));
+    assert_eq!(mp3.around(), Some((ids(&[1]), ids(&[]))));
+    let vorbis = mp3.navigate(Step::Format("Vorbis".into()));
+    assert_eq!(vorbis.around(), Some((ids(&[3]), ids(&[5]))));
+}
+
+fn started(id: u64) -> Event {
+    Event::PlaybackStarted {
+        track_id: TrackId(id),
+    }
+}
+
+#[test]
+fn shows_pause_follows_the_selection() {
+    // Playing track 3, where the list started, with its row selected.
+    assert!(playing().shows_pause());
+    let moved_on = playing().apply(&started(4));
+    assert!(moved_on.shows_pause(), "the started row");
+    assert!(moved_on.navigate(Step::Select(1)).shows_pause(), "current");
+    let other = playing().navigate(Step::Select(1));
+    assert!(!other.shows_pause(), "another track");
+    assert!(playing().navigate(Step::Select(-1)).shows_pause());
+    let unlisted = other.navigate(Step::Mode(BrowseMode::Artists));
+    assert!(unlisted.shows_pause(), "the selected track isn't listed");
+}
+
+#[test]
+fn shows_pause_is_false_unless_playing() {
+    assert!(!playing().apply(&Event::PlaybackPaused).shows_pause());
+    assert!(!playing().apply(&Event::PlaybackStopped).shows_pause());
+    assert!(!loaded().shows_pause());
+}
+
+#[test]
+fn play_resumes_on_the_playing_track() {
+    let paused = playing()
+        .apply(&started(4))
+        .apply(&Event::PlaybackPaused)
+        .navigate(Step::Select(1));
+    assert!(paused.play_resumes());
+    assert!(!paused.navigate(Step::Select(2)).play_resumes());
+}
+
+#[test]
+fn the_button_and_skip_hold_between_tracks() {
+    let vm = playing().apply(&Event::TrackEnded {
+        track_id: TrackId(3),
+    });
+    assert!(vm.shows_pause());
+    assert!(vm.can_skip());
+}
+
+#[test]
+fn skip_is_enabled_while_playing_or_paused() {
+    assert!(playing().can_skip());
+    assert!(playing().apply(&Event::PlaybackPaused).can_skip());
+    assert!(!playing().apply(&Event::PlaybackStopped).can_skip());
+    assert!(!loaded().can_skip());
+}
