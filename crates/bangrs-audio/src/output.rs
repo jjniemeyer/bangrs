@@ -34,6 +34,11 @@ pub trait Output: Send {
     /// Errors the backend recovers from by itself, such as an underrun,
     /// don't count.
     fn failed(&self) -> bool;
+
+    /// How often the device has run out of audio on this stream. It only
+    /// goes up. A stream left live with nothing to play counts too, so
+    /// the number means stutter only while a track is playing.
+    fn dropouts(&self) -> u64;
 }
 
 /// What one stream error means for the output.
@@ -76,6 +81,12 @@ impl StreamHealth {
 
     pub fn short_reads(&self) -> u64 {
         self.short_reads.load(Ordering::Relaxed)
+    }
+
+    /// Underruns and short reads together: every time the device ran out
+    /// of audio, whichever side was late.
+    pub fn dropouts(&self) -> u64 {
+        self.xruns() + self.short_reads()
     }
 }
 
@@ -259,8 +270,7 @@ impl CpalOutput {
     }
 
     /// This stream's failure flag and dropout counters. They stay
-    /// readable after the output is replaced. Not wired to any `Event`
-    /// yet.
+    /// readable after the output is replaced.
     pub fn health(&self) -> Arc<StreamHealth> {
         self.health.clone()
     }
@@ -428,6 +438,10 @@ impl Output for CpalOutput {
     fn failed(&self) -> bool {
         self.health.failed()
     }
+
+    fn dropouts(&self) -> u64 {
+        self.health.dropouts()
+    }
 }
 
 #[derive(Default)]
@@ -474,6 +488,11 @@ impl Output for FakeOutput {
     /// `FakeOutput` never fails.
     fn failed(&self) -> bool {
         false
+    }
+
+    /// `FakeOutput` never runs dry.
+    fn dropouts(&self) -> u64 {
+        0
     }
 }
 

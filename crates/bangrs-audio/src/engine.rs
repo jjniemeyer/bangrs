@@ -279,6 +279,10 @@ fn check_output<D: Device>(device: &mut D, output: &mut D::Out, reopen: &mut Reo
     }
 }
 
+/// Bad seconds within the engine's window before it sends
+/// `Event::Starved`. A bad second is one with at least one dropout.
+pub const STARVED_BAD_SECONDS: usize = 3;
+
 /// Why a track in the list could not start.
 enum Skip {
     /// This track can't play. Send `TrackFailed` and try the next one.

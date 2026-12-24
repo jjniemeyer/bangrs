@@ -9,9 +9,15 @@
 //! The fake output can also die, as a cpal stream does when its PipeWire
 //! node is lost, and the fake device can refuse to open. The last tests
 //! check that the engine reopens a dead output and plays on.
+//!
+//! The fake output can run dry too, as a starved ring or a late callback
+//! makes a real one. The tests after those check when the engine calls
+//! that stutter.
 
 use bangrs_audio::negotiate::{ConfigRange, SampleFormat};
-use bangrs_audio::{AudioError, Command, Device, Output, REOPEN_ATTEMPTS, run_with};
+use bangrs_audio::{
+    AudioError, Command, Device, Output, REOPEN_ATTEMPTS, STARVED_BAD_SECONDS, run_with,
+};
 use bangrs_core::{Event, Library, TrackId};
 use bangrs_scan::{FilesystemScanner, Scanner};
 use crossbeam_channel::Receiver;
@@ -39,6 +45,8 @@ struct Shared {
     refusing: AtomicBool,
     /// The numbers of outputs that `start` was called on.
     started: Mutex<Vec<usize>>,
+    /// What every output reports as its `dropouts`.
+    dropouts: AtomicU64,
 }
 
 struct FakeDevice(Arc<Shared>);
@@ -118,6 +126,9 @@ impl Output for FakeOut {
     }
     fn failed(&self) -> bool {
         self.number < self.shared.killed_below.load(Ordering::SeqCst)
+    }
+    fn dropouts(&self) -> u64 {
+        self.shared.dropouts.load(Ordering::SeqCst)
     }
 }
 
@@ -285,6 +296,24 @@ impl Rig {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+impl Rig {
+    /// Run the output dry four times in each of `STARVED_BAD_SECONDS`
+    /// seconds: stutter that goes on. Returns the dropouts added.
+    fn stutter(&self) -> u32 {
+        // Let the engine take its starting count first.
+        std::thread::sleep(Duration::from_millis(100));
+        (0..STARVED_BAD_SECONDS).for_each(|i| {
+            if i > 0 {
+                std::thread::sleep(Duration::from_millis(1050));
+            }
+            self.shared.dropouts.fetch_add(4, Ordering::SeqCst);
+        });
+        // Longer than the engine's slowest poll.
+        std::thread::sleep(Duration::from_millis(100));
+        4 * STARVED_BAD_SECONDS as u32
     }
 }
 
@@ -637,5 +666,50 @@ fn output_lost_while_paused_is_reopened_and_resume_plays_on() {
         rig.take(4),
         [Event::PlaybackResumed, ended(a), started(b), ended(b)]
     );
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn stutter_that_goes_on_is_reported_while_the_track_plays_on() {
+    let rig = Rig::new(&[48_000]);
+    let [a] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.wait_for_start(0);
+    let recent = rig.stutter();
+    assert_eq!(rig.next(), Event::Starved { recent });
+    rig.flow();
+    assert_eq!(rig.next(), ended(a));
+    rig.assert_nothing_more();
+}
+
+// A paused stream stays live and drains its ring dry. That is silence
+// the user asked for.
+#[test]
+fn an_output_that_runs_dry_while_paused_is_not_stutter() {
+    let rig = Rig::new(&[48_000]);
+    let [a] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.wait_for_start(0);
+    rig.send(Command::Pause);
+    assert_eq!(rig.next(), Event::PlaybackPaused);
+    rig.stutter();
+    rig.send(Command::Resume);
+    rig.flow();
+    assert_eq!(rig.take(2), [Event::PlaybackResumed, ended(a)]);
+    rig.assert_nothing_more();
+}
+
+// So does a stream whose list has ended.
+#[test]
+fn an_output_that_runs_dry_after_the_list_is_not_stutter() {
+    let rig = Rig::new(&[48_000]);
+    let [a] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.flow();
+    assert_eq!(rig.next(), ended(a));
+    rig.stutter();
     rig.assert_nothing_more();
 }

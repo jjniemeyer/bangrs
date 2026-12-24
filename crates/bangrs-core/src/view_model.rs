@@ -19,7 +19,8 @@ pub struct ViewModel {
     /// library.
     pub tracks: Vec<TrackRow>,
     /// `None` = no error. Cleared by PlaybackStarted / PlaybackResumed / TrackEnded
-    /// and by `set_library`; set by TrackFailed / FatalError (latest reason wins).
+    /// and by `set_library`; set by TrackFailed / FatalError / Starved (latest
+    /// reason wins).
     pub error_banner: Option<String>,
     /// Scan progress or the last scan's summary, shown under the buttons.
     /// `None` shows nothing.
@@ -84,6 +85,7 @@ impl ViewModel {
                 self.current_track = None;
                 self.error_banner = Some(reason.clone());
             }
+            Event::Starved { .. } => {}
             Event::PositionUpdate { ms } => {
                 self.position_ms = *ms;
             }
@@ -316,6 +318,32 @@ mod tests {
         assert!(!vm.is_paused);
         assert!(vm.current_track.is_none());
         assert_eq!(vm.error_banner, Some("audio device lost".into()));
+    }
+
+    #[test]
+    fn starved_shows_a_banner_and_playback_goes_on() {
+        let vm = ViewModel {
+            is_playing: true,
+            current_track: Some(TrackId(3)),
+            ..Default::default()
+        }
+        .apply(&Event::Starved { recent: 12 });
+        assert!(vm.is_playing);
+        assert_eq!(vm.current_track, Some(TrackId(3)));
+        assert_eq!(
+            vm.error_banner.as_deref(),
+            Some("Playback is stuttering (12 dropouts)")
+        );
+    }
+
+    #[test]
+    fn the_next_track_clears_the_starved_banner() {
+        let vm = ViewModel::default()
+            .apply(&Event::Starved { recent: 12 })
+            .apply(&Event::PlaybackStarted {
+                track_id: TrackId(4),
+            });
+        assert_eq!(vm.error_banner, None);
     }
 
     #[test]
