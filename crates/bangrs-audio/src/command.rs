@@ -12,9 +12,17 @@ pub enum Command {
         tracks: Vec<TrackId>,
         start: usize,
     },
-    /// Replace every track after the current one. The current track and
+    /// Replace every track around the current one. The current track and
     /// the buffer are untouched. Ignored when nothing is playing.
-    SetUpcoming(Vec<TrackId>),
+    SetList {
+        before: Vec<TrackId>,
+        after: Vec<TrackId>,
+    },
+    /// Start the next track that works. With none left, stop.
+    Next,
+    /// Restart the track if it is more than 3 s in, or is the first one.
+    /// Otherwise start the nearest earlier track that works.
+    Previous,
     Pause,
     Resume,
     Stop,

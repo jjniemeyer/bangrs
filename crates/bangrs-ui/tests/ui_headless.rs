@@ -452,7 +452,7 @@ fn play_sends_play_list_of_the_shown_tracks() {
 
 #[test]
 fn play_while_paused_resumes() {
-    // The list has moved on to v2 while v1, where it started, is selected.
+    // The list has moved on to v2, and the highlight with it.
     let h = Harness::new();
     h.play_vorbis();
     h.event(Event::PlaybackStarted {
@@ -474,13 +474,26 @@ fn another_row_while_paused_starts_there() {
 }
 
 #[test]
-fn format_switch_while_playing_sends_set_upcoming() {
+fn format_switch_while_playing_sends_both_sides() {
     let h = Harness::new();
     h.play_vorbis();
+    h.event(started(24));
     h.window.invoke_format_chosen("MP3".into());
-    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[22]))]);
+    assert_eq!(
+        h.sent(),
+        [Command::SetList {
+            before: ids(&[21]),
+            after: ids(&[]),
+        }]
+    );
     h.window.invoke_format_chosen("Vorbis".into());
-    assert_eq!(h.sent(), [Command::SetUpcoming(ids(&[24, 25]))]);
+    assert_eq!(
+        h.sent(),
+        [Command::SetList {
+            before: ids(&[23]),
+            after: ids(&[25]),
+        }]
+    );
 }
 
 #[test]
@@ -637,6 +650,7 @@ fn starting_another_album_changes_the_now_playing_cover() {
     assert_eq!(h.playing_width(), 3);
     h.click("B");
     h.click("X — b1");
+    h.event(Event::PlaybackPaused);
     h.click("Play");
     h.event(started(3));
     assert_eq!(h.playing_width(), 5);
@@ -773,4 +787,120 @@ fn a_dead_worker_does_no_harm() {
     h.requests = mpsc::channel().1;
     h.click("Zappa/Sheik");
     assert_eq!(h.rows(), ["Zappa — s1"]);
+}
+
+// ----- skipBack -----
+
+impl Harness {
+    /// Whether the button labelled `label` is enabled. `None` when there
+    /// is no such button.
+    fn enabled(&self, label: &str) -> Option<bool> {
+        self.find(label).iter().find_map(|e| e.accessible_enabled())
+    }
+}
+
+#[test]
+fn previous_and_skip_send_their_commands() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.click("Previous");
+    h.click("Skip");
+    assert_eq!(h.sent(), [Command::Previous, Command::Next]);
+}
+
+#[test]
+fn previous_and_skip_are_disabled_when_stopped() {
+    let h = Harness::new();
+    h.load_shelf();
+    assert_eq!(h.enabled("Previous"), Some(false));
+    assert_eq!(h.enabled("Skip"), Some(false));
+}
+
+#[test]
+fn the_button_reads_pause_while_playing() {
+    let h = Harness::new();
+    h.play_vorbis();
+    assert!(h.find("Play").is_empty());
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
+}
+
+#[test]
+fn the_button_stays_pause_when_another_row_is_selected() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.click("A — v3");
+    assert!(h.find("Play").is_empty());
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
+}
+
+#[test]
+fn pause_works_after_the_highlight_is_cleared() {
+    // Ctrl+Space clears the list's highlight without a callback.
+    let h = Harness::new();
+    h.play_vorbis();
+    h.click("A — v3");
+    h.window.set_selected_row(-1);
+    assert_eq!(h.enabled("Pause"), Some(true));
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
+}
+
+#[test]
+fn the_button_stays_pause_after_the_list_moves_on() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::TrackEnded {
+        track_id: TrackId(23),
+    });
+    h.event(started(24));
+    assert!(h.find("Play").is_empty());
+    assert!(!h.find("Pause").is_empty());
+}
+
+#[test]
+fn the_button_stays_pause_between_tracks() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(Event::TrackEnded {
+        track_id: TrackId(23),
+    });
+    assert!(h.find("Play").is_empty());
+    assert_eq!(h.enabled("Skip"), Some(true));
+    assert_eq!(h.enabled("Previous"), Some(true));
+}
+
+#[test]
+fn the_highlight_moves_with_the_playing_track() {
+    let h = Harness::new();
+    h.play_vorbis();
+    assert_eq!(h.window.get_selected_row(), 0);
+    h.click("Skip");
+    h.event(started(24));
+    assert_eq!(h.window.get_selected_row(), 1, "after Skip");
+    h.click("Previous");
+    h.event(started(23));
+    assert_eq!(h.window.get_selected_row(), 0, "after Previous");
+}
+
+#[test]
+fn a_position_update_leaves_the_highlight_alone() {
+    // Ctrl+Space clears the list's highlight without a callback.
+    let h = Harness::new();
+    h.play_vorbis();
+    h.window.set_selected_row(-1);
+    h.event(Event::PositionUpdate { ms: 200 });
+    assert_eq!(h.window.get_selected_row(), -1);
+}
+
+#[test]
+fn the_first_track_can_be_started_again_while_paused() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(started(24));
+    h.event(Event::PlaybackPaused);
+    h.click("A — v1");
+    h.click("Play");
+    assert_eq!(h.plays(), vec![23]);
 }

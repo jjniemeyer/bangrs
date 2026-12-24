@@ -19,7 +19,9 @@ impl CommandSink for crate::PlayerHandle {
         match cmd {
             Command::Play(id) => self.play(id),
             Command::PlayList { tracks, start } => self.play_list(tracks, start),
-            Command::SetUpcoming(upcoming) => self.set_upcoming(upcoming),
+            Command::SetList { before, after } => self.set_list(before, after),
+            Command::Next => self.next(),
+            Command::Previous => self.previous(),
             Command::Pause => self.pause(),
             Command::Resume => self.resume(),
             Command::Stop => self.stop(),

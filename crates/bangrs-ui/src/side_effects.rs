@@ -115,7 +115,7 @@ impl MainSideEffects {
         }
     }
 
-    /// Play on a listed row. Paused on the row the list started at, it
+    /// Play on a listed row. Paused on the playing track's row, it
     /// resumes. Otherwise it plays the listed tracks from `row` on.
     pub fn play_from(&self, row: i32) {
         let vm = self.vm.lock().unwrap().clone();
@@ -134,20 +134,26 @@ impl MainSideEffects {
         }
     }
 
-    /// After a format switch: the playing track finishes, then its album
-    /// goes on in the new format. Sends nothing when nothing plays.
-    pub fn send_upcoming(&self) {
+    /// After a format switch: the playing track finishes, and its album
+    /// goes on in the new format, both ways. Sends nothing when nothing
+    /// plays.
+    pub fn send_around(&self) {
         let vm = self.vm.lock().unwrap().clone();
-        if let Some(upcoming) = vm.upcoming() {
-            *self.vm.lock().unwrap() = vm.set_upcoming(&upcoming);
-            let _ = self.link.lock().unwrap().handle.set_upcoming(upcoming);
+        if let Some((before, after)) = vm.around() {
+            *self.vm.lock().unwrap() = vm.set_upcoming(&after);
+            let _ = self.link.lock().unwrap().handle.set_list(before, after);
         }
     }
 
-    /// Copy the playback state and both covers into the window. The timer
-    /// in `main.rs` calls this after it applies engine events.
+    /// Copy the playback state and both covers into the window, and move
+    /// the highlight when the playing track changes. The timer in
+    /// `main.rs` calls this after it applies engine events.
     pub fn refresh(&self, w: &crate::MainWindow, vm: &ViewModel) {
+        let before = w.get_current_track_id();
         crate::bind(w, vm);
+        if w.get_current_track_id() != before {
+            w.set_selected_row(vm.selected_row());
+        }
         let mut now = self.covers.lock().unwrap();
         changed(&mut now.shown, vm.shown_cover())
             .into_iter()

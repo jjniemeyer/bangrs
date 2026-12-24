@@ -17,7 +17,7 @@ pub fn album_position(track: &Track) -> (u32, u32) {
     )
 }
 
-/// The tracks for `Command::SetUpcoming` when the user switches format
+/// The `after` of `Command::SetList` when the user switches format
 /// while `current` plays: every track of `album` (the album in the new
 /// format, in play order) whose position comes after `current`'s.
 pub fn upcoming_after<'a>(
@@ -28,6 +28,20 @@ pub fn upcoming_after<'a>(
     album
         .into_iter()
         .filter(|t| album_position(t) > after)
+        .map(|t| t.id)
+        .collect()
+}
+
+/// The other side of `upcoming_after`: every track of `album` whose
+/// position comes before `current`'s.
+pub fn played_before<'a>(
+    album: impl IntoIterator<Item = &'a Track>,
+    current: &Track,
+) -> Vec<TrackId> {
+    let here = album_position(current);
+    album
+        .into_iter()
+        .filter(|t| album_position(t) < here)
         .map(|t| t.id)
         .collect()
 }
@@ -63,8 +77,9 @@ impl ListTally {
             })
     }
 
-    /// After `Command::SetUpcoming(upcoming)` while `current` plays: the
-    /// list now ends with `upcoming`, or with `current` if it is empty.
+    /// After a `Command::SetList` whose `after` is `upcoming`, while
+    /// `current` plays: the list now ends with `upcoming`, or with
+    /// `current` if it is empty.
     pub fn set_upcoming(self, upcoming: &[TrackId], current: TrackId) -> Self {
         Self {
             last: upcoming.last().copied().unwrap_or(current),
@@ -194,6 +209,14 @@ mod tests {
             .collect();
         let current = track(77, Some(1), Some(2));
         assert_eq!(upcoming_after(&gap, &current), ids(&[13, 14]));
+    }
+
+    #[test]
+    fn played_before_lists_the_tracks_ahead_of_current() {
+        let current = track(77, Some(2), Some(1));
+        assert_eq!(played_before(&album(), &current), ids(&[10, 11, 12]));
+        let first = track(77, Some(1), Some(1));
+        assert_eq!(played_before(&album(), &first), ids(&[]));
     }
 
     #[test]

@@ -11,6 +11,9 @@ export component MainWindow inherits Window {
 
     in-out property <bool> is-playing: false;
     in-out property <bool> is-paused: false;
+    // The combined button reads Pause, and Previous and Skip are enabled.
+    in-out property <bool> shows-pause: false;
+    in-out property <bool> can-skip: false;
     in-out property <int>  current-track-id: -1;
     in-out property <int>  position-ms: 0;
     in-out property <[StandardListViewItem]> tracks: [];
@@ -35,6 +38,8 @@ export component MainWindow inherits Window {
     callback play-clicked();
     callback pause-clicked();
     callback stop-clicked();
+    callback previous-clicked();
+    callback skip-clicked();
     callback selection-changed(int); // row index, fires on every selection
     callback track-activated(int);   // row index, fires only on explicit activation
     callback mode-chosen(int);       // 0 = Folders, 1 = Artists
@@ -47,21 +52,32 @@ export component MainWindow inherits Window {
         HorizontalBox {
             Button { text: "Pick Library"; clicked => { root.pick-library(); } }
             Button {
-                text: "Play";
-                // Selecting a row arms Play (it starts that track, replacing any
-                // current one). With nothing selected it stays inert so a library
-                // swap can't disturb the playing track — except when paused, where
-                // it is the only way to resume.
-                enabled: root.selected-row >= 0 || root.is-paused;
+                text: "Previous";
+                enabled: root.can-skip;
+                clicked => { root.previous-clicked(); }
+            }
+            // Reads Pause while something plays, whatever row is selected.
+            // Otherwise Play starts the selected track, or resumes. With
+            // nothing selected it can only resume.
+            Button {
+                text: root.shows-pause ? "Pause" : "Play";
+                enabled: root.shows-pause || root.selected-row >= 0
+                    || root.is-paused;
                 clicked => {
-                    if (root.selected-row >= 0) {
+                    if (root.shows-pause) {
+                        root.pause-clicked();
+                    } else if (root.selected-row >= 0) {
                         root.track-activated(root.selected-row);
                     } else {
                         root.play-clicked();
                     }
                 }
             }
-            Button { text: "Pause"; enabled: root.is-playing;  clicked => { root.pause-clicked(); } }
+            Button {
+                text: "Skip";
+                enabled: root.can-skip;
+                clicked => { root.skip-clicked(); }
+            }
             Button { text: "Stop";  clicked => { root.stop-clicked(); } }
             // Keeps its space when empty.
             Image {

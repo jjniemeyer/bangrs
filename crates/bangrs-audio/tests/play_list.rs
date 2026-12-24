@@ -47,6 +47,8 @@ struct Shared {
     started: Mutex<Vec<usize>>,
     /// What every output reports as its `dropouts`.
     dropouts: AtomicU64,
+    /// Samples the output has played while not flowing.
+    played: AtomicUsize,
 }
 
 struct FakeDevice(Arc<Shared>);
@@ -101,12 +103,15 @@ impl Output for FakeOut {
     fn buffered_samples(&self) -> usize {
         match self.flowing() {
             true => 0,
-            false => self.held,
+            false => self
+                .held
+                .saturating_sub(self.shared.played.load(Ordering::SeqCst)),
         }
     }
     fn clear(&mut self) {
         self.held = 0;
         self.live = false;
+        self.shared.played.store(0, Ordering::SeqCst);
         self.shared.clears.fetch_add(1, Ordering::SeqCst);
     }
     fn start(&mut self) {
@@ -132,9 +137,9 @@ impl Output for FakeOut {
     }
 }
 
-/// A silent 16-bit stereo WAV of one second at `rate` Hz.
-fn write_wav(path: &Path, rate: u32) {
-    let data_len = rate * 4;
+/// A silent 16-bit stereo WAV of `secs` seconds at `rate` Hz.
+fn write_wav(path: &Path, rate: u32, secs: u32) {
+    let data_len = rate * 4 * secs;
     let bytes = [
         b"RIFF".to_vec(),
         (36 + data_len).to_le_bytes().to_vec(),
@@ -167,12 +172,21 @@ struct Rig {
 
 impl Rig {
     fn new(rates: &[u32]) -> Self {
+        let tracks: Vec<_> = rates.iter().map(|&rate| (rate, 1)).collect();
+        Self::timed(&tracks)
+    }
+
+    /// Like `new`, with a length in seconds for each rate.
+    fn timed(files: &[(u32, u32)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        rates
+        files
             .iter()
-            .chain([&DEVICE_RATE])
+            .chain([&(DEVICE_RATE, 1)])
             .enumerate()
-            .for_each(|(i, &rate)| write_wav(&dir.path().join(format!("t{i:02}.wav")), rate));
+            .for_each(|(i, &(rate, secs))| {
+                let path = dir.path().join(format!("t{i:02}.wav"));
+                write_wav(&path, rate, secs)
+            });
         // The scanner walks by file name, so ids come out in `rates` order
         // with the sentinel last.
         let tracks: Vec<_> = FilesystemScanner::new()
@@ -213,6 +227,24 @@ impl Rig {
     /// Let the output play everything it is given from now on.
     fn flow(&self) {
         self.shared.flowing.store(true, Ordering::SeqCst);
+    }
+
+    /// Let the output play `secs` of what it was given.
+    fn play_out(&self, secs: usize) {
+        let samples = secs * DEVICE_RATE as usize * 2;
+        self.shared.played.store(samples, Ordering::SeqCst);
+    }
+
+    /// Wait for a position past `ms`.
+    fn wait_past(&self, ms: u64) {
+        let deadline = Instant::now() + TIMEOUT;
+        let reached = std::iter::from_fn(|| self.events.recv_deadline(deadline).ok()).any(|e| {
+            matches!(
+                e,
+                Event::PositionUpdate { ms: at } if at > ms
+            )
+        });
+        assert!(reached, "no position past {ms} ms within {TIMEOUT:?}");
     }
 
     /// Delete track `i`'s file, so opening it fails.
@@ -518,7 +550,7 @@ fn new_list_replaces_the_old_one() {
 }
 
 #[test]
-fn set_upcoming_replaces_what_follows() {
+fn set_list_replaces_what_follows() {
     let rig = Rig::new(&[48_000, 48_000, 48_000]);
     let [a, _, c] = rig.ids[..] else { panic!() };
     rig.send(Command::PlayList {
@@ -526,8 +558,11 @@ fn set_upcoming_replaces_what_follows() {
         start: 0,
     });
     assert_eq!(rig.next(), started(a));
-    rig.send(Command::SetUpcoming(vec![c]));
-    // Pause is a barrier: once it is seen, SetUpcoming has been handled.
+    rig.send(Command::SetList {
+        before: vec![],
+        after: vec![c],
+    });
+    // Pause is a barrier: once it is seen, SetList has been handled.
     rig.send(Command::Pause);
     assert_eq!(rig.next(), Event::PlaybackPaused);
     rig.flow();
@@ -541,12 +576,15 @@ fn set_upcoming_replaces_what_follows() {
 }
 
 #[test]
-fn empty_upcoming_ends_after_the_current_track() {
+fn empty_sides_end_after_the_current_track() {
     let rig = Rig::new(&[48_000, 48_000]);
     let [a, _] = rig.ids[..] else { panic!() };
     rig.play_list(0);
     assert_eq!(rig.next(), started(a));
-    rig.send(Command::SetUpcoming(vec![]));
+    rig.send(Command::SetList {
+        before: vec![],
+        after: vec![],
+    });
     rig.send(Command::Pause);
     assert_eq!(rig.next(), Event::PlaybackPaused);
     rig.flow();
@@ -556,11 +594,14 @@ fn empty_upcoming_ends_after_the_current_track() {
 }
 
 #[test]
-fn set_upcoming_while_stopped_is_ignored() {
+fn set_list_while_stopped_is_ignored() {
     let rig = Rig::new(&[48_000]);
     let [a] = rig.ids[..] else { panic!() };
     rig.flow();
-    rig.send(Command::SetUpcoming(vec![a]));
+    rig.send(Command::SetList {
+        before: vec![a],
+        after: vec![a],
+    });
     rig.assert_nothing_more();
 }
 
@@ -712,4 +753,167 @@ fn an_output_that_runs_dry_after_the_list_is_not_stutter() {
     assert_eq!(rig.next(), ended(a));
     rig.stutter();
     rig.assert_nothing_more();
+}
+
+// ----- Next and Previous -----
+
+#[test]
+fn next_starts_the_following_track() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, _] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), started(b));
+    assert_eq!(rig.clears(), 2, "a skip clears the buffer");
+}
+
+#[test]
+fn next_on_the_last_track_stops() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [_, b] = rig.ids[..] else { panic!() };
+    rig.play_list(1);
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), Event::PlaybackStopped);
+    rig.flow();
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn previous_starts_the_earlier_track() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, _] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(a));
+}
+
+#[test]
+fn previous_reaches_before_the_start_index() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, c] = rig.ids[..] else { panic!() };
+    rig.play_list(2);
+    assert_eq!(rig.next(), started(c));
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(a));
+}
+
+#[test]
+fn previous_on_the_first_track_restarts_it() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [a, _] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(a));
+    assert_eq!(rig.clears(), 2);
+}
+
+#[test]
+fn previous_after_three_seconds_restarts() {
+    let rig = Rig::timed(&[(48_000, 1), (48_000, 5)]);
+    let [_, b] = rig.ids[..] else { panic!() };
+    rig.play_list(1);
+    assert_eq!(rig.next(), started(b));
+    rig.wait_for_start(0);
+    rig.play_out(4);
+    rig.wait_past(3_500);
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(b));
+}
+
+#[test]
+fn next_and_previous_while_paused_start_playing() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [_, b, c] = rig.ids[..] else { panic!() };
+    rig.play_list(1);
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::Pause);
+    assert_eq!(rig.next(), Event::PlaybackPaused);
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), started(c));
+    rig.send(Command::Pause);
+    assert_eq!(rig.next(), Event::PlaybackPaused);
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(b));
+    rig.flow();
+    assert_eq!(rig.take(3), [ended(b), started(c), ended(c)]);
+}
+
+#[test]
+fn next_and_previous_while_stopped_are_ignored() {
+    let rig = Rig::new(&[48_000, 48_000]);
+    let [a, _] = rig.ids[..] else { panic!() };
+    rig.send(Command::Next);
+    rig.send(Command::Previous);
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Stop);
+    assert_eq!(rig.next(), Event::PlaybackStopped);
+    rig.send(Command::Next);
+    rig.send(Command::Previous);
+    rig.flow();
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn next_passes_over_a_failed_track() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, c] = rig.ids[..] else { panic!() };
+    rig.break_track(1);
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.send(Command::Next);
+    assert_eq!(shape(&rig.take(2)), [('F', b), ('S', c)]);
+}
+
+#[test]
+fn previous_passes_over_a_failed_track_backwards() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, c] = rig.ids[..] else { panic!() };
+    rig.break_track(1);
+    rig.play_list(2);
+    assert_eq!(rig.next(), started(c));
+    rig.send(Command::Previous);
+    assert_eq!(shape(&rig.take(2)), [('F', b), ('S', a)]);
+}
+
+#[test]
+fn previous_with_no_working_earlier_track_restarts() {
+    let rig = Rig::new(&[48_000, 48_000, 48_000]);
+    let [a, b, c] = rig.ids[..] else { panic!() };
+    (0..2).for_each(|i| rig.break_track(i));
+    rig.play_list(2);
+    assert_eq!(rig.next(), started(c));
+    rig.send(Command::Previous);
+    assert_eq!(shape(&rig.take(3)), [('F', b), ('F', a), ('S', c)]);
+}
+
+#[test]
+fn set_list_rewrites_both_sides() {
+    let rig = Rig::new(&[48_000; 5]);
+    let [a, b, c, d, e] = rig.ids[..] else {
+        panic!()
+    };
+    rig.send(Command::PlayList {
+        tracks: vec![a, b, c],
+        start: 1,
+    });
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::SetList {
+        before: vec![d],
+        after: vec![e],
+    });
+    rig.send(Command::Previous);
+    assert_eq!(rig.next(), started(d));
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), started(b));
+    rig.send(Command::Next);
+    assert_eq!(rig.next(), started(e));
 }

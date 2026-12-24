@@ -3,7 +3,7 @@ use crate::cover::Cover;
 use crate::event::Event;
 use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
-use crate::play_order::{ListTally, Tally, upcoming_after};
+use crate::play_order::{ListTally, Tally, played_before, upcoming_after};
 use crate::release::ReleaseId;
 use camino::Utf8Path;
 use std::collections::HashMap;
@@ -32,8 +32,6 @@ pub struct ViewModel {
     /// The play list the UI last sent, followed through the events.
     /// `None` when no list is playing.
     pub list: Option<ListTally>,
-    /// The track the last list was started at.
-    pub started_at: Option<TrackId>,
     /// The album or folder the last list came from, in every format, so a
     /// format switch can find what follows.
     pub playing_from: Formats,
@@ -55,6 +53,13 @@ impl ViewModel {
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
                 self.error_banner = None;
+                // The highlight follows playback. A list from a replaced
+                // library has no row to move it to.
+                self.nav.selected = self
+                    .library
+                    .get(*track_id)
+                    .map(|t| t.id)
+                    .or(self.nav.selected);
             }
             Event::PlaybackPaused => {
                 self.is_playing = false;
@@ -107,7 +112,6 @@ impl ViewModel {
             list_cover: self.shown_cover(),
             list_release: self.wanted_cover(),
             list: ListTally::new(tracks, start),
-            started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
         }
@@ -167,20 +171,41 @@ impl ViewModel {
     fn cover_of(&self, id: TrackId) -> Option<Cover> {
         self.library.get(id)?.cover.clone()
     }
-    /// Whether Play on the selected row resumes instead of starting it:
-    /// playback is paused and the row is the one the list started at.
-    pub fn play_resumes(&self) -> bool {
-        self.is_paused && self.started_at.is_some() && self.nav.selected == self.started_at
+    /// A list is going and its next track hasn't started yet.
+    fn between_tracks(&self) -> bool {
+        !self.is_paused && self.current_track.is_none() && self.list.is_some()
     }
-    /// What follows the playing track in the preferred format. `None` when
-    /// nothing plays, or the playing track isn't in the loaded library.
-    pub fn upcoming(&self) -> Option<Vec<TrackId>> {
+
+    /// Whether the combined button reads Pause: something is playing,
+    /// whatever row is selected.
+    pub fn shows_pause(&self) -> bool {
+        self.is_playing || self.between_tracks()
+    }
+
+    /// Whether Previous and Skip are enabled.
+    pub fn can_skip(&self) -> bool {
+        self.is_playing || self.is_paused || self.between_tracks()
+    }
+
+    /// Whether Play on the selected row resumes instead of starting it:
+    /// playback is paused, and the row is the playing track.
+    pub fn play_resumes(&self) -> bool {
+        self.is_paused && self.nav.selected.is_some() && self.nav.selected == self.current_track
+    }
+
+    /// The preferred format's tracks on each side of the playing one.
+    /// `None` when nothing plays, or the playing track isn't in the loaded
+    /// library.
+    pub fn around(&self) -> Option<(Vec<TrackId>, Vec<TrackId>)> {
         let current = self.library.get(self.current_track?)?;
         let (_, ids) = choose(&self.playing_from, self.nav.format)?;
-        let album = ids.iter().filter_map(|&id| self.library.get(id));
-        Some(upcoming_after(album, current))
+        let album = || ids.iter().filter_map(|&id| self.library.get(id));
+        Some((
+            played_before(album(), current),
+            upcoming_after(album(), current),
+        ))
     }
-    /// The UI sent `Command::SetUpcoming(upcoming)`.
+    /// The UI sent `Command::SetList` whose `after` is `upcoming`.
     pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {
         self.list = match (self.list.take(), self.current_track) {
             (Some(t), Some(current)) => Some(t.set_upcoming(upcoming, current)),
