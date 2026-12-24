@@ -1,5 +1,6 @@
 use bangrs_core::{AudioFormat, Track, TrackId};
-use bangrs_scan::{FakeScanner, ScanError, Scanner};
+use bangrs_scan::cover::Covers;
+use bangrs_scan::{FakeScanner, Found, ScanError, Scanner, Walk};
 use bangrs_ui::dispatcher::SpyDispatcher;
 use bangrs_ui::pick_handler::on_pick_library;
 use bangrs_ui::pick_state::PickState;
@@ -111,7 +112,7 @@ impl UiSideEffects for RecordingSideEffects {
 struct WaitingScanner {
     started: Mutex<mpsc::Sender<()>>,
     go: Mutex<mpsc::Receiver<()>>,
-    items: Vec<Track>,
+    inner: FakeScanner,
 }
 
 /// The scanner, a receiver that fires when the scan starts, and the
@@ -124,16 +125,31 @@ fn waiting_scanner(
     let scanner = Arc::new(WaitingScanner {
         started: Mutex::new(started_tx),
         go: Mutex::new(go_rx),
-        items,
+        inner: FakeScanner {
+            items: items.into_iter().map(Ok).collect(),
+        },
     });
     (scanner, started_rx, go_tx)
 }
 
 impl Scanner for WaitingScanner {
-    fn scan<'a>(&'a self, _root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
+    fn walk(&self, root: &Path) -> Walk {
         self.started.lock().unwrap().send(()).unwrap();
         self.go.lock().unwrap().recv().unwrap();
-        Box::new(self.items.iter().cloned().map(Ok))
+        self.inner.walk(root)
+    }
+
+    fn read(
+        &self,
+        found: &Found,
+        known: Option<TrackId>,
+        covers: &mut Covers,
+    ) -> Result<Track, ScanError> {
+        self.inner.read(found, known, covers)
+    }
+
+    fn next_id(&self) -> TrackId {
+        self.inner.next_id()
     }
 }
 

@@ -6,11 +6,58 @@ use lofty::file::AudioFile;
 use lofty::file::{FileType, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
+
+/// A file's size and modified time. The default never matches a real
+/// file, so an entry carrying it is read again at the next check.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub size: u64,
+    /// Nanoseconds since 1970. Earlier dates count as 0.
+    pub modified: u64,
+}
+
+/// An audio file found by a walk, not opened yet.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// The path to open. `path` may differ if the name isn't UTF-8.
+    pub file: PathBuf,
+    pub path: Utf8PathBuf,
+    pub stamp: Stamp,
+}
+
+/// What a walk found, in name order within each folder.
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub files: Vec<Found>,
+    /// Folders and files that couldn't be looked at.
+    pub unreadable: Vec<PathBuf>,
+}
 
 pub trait Scanner: Send + Sync {
-    fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a>;
+    /// List the audio files under `root` without opening them.
+    fn walk(&self, root: &Path) -> Walk;
+
+    /// Read one file. It keeps the ID in `known`, or gets a new one.
+    fn read(
+        &self,
+        found: &Found,
+        known: Option<TrackId>,
+        covers: &mut Covers,
+    ) -> Result<Track, ScanError>;
+
+    /// An ID no other track from this scanner has.
+    fn next_id(&self) -> TrackId;
+
+    /// Walk `root` and read every file.
+    fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
+        let mut covers = Covers::new();
+        let files = self.walk(root).files.into_iter();
+        Box::new(files.map(move |f| self.read(&f, None, &mut covers)))
+    }
 }
 
 /// Scans a directory tree for audio files.
@@ -44,10 +91,14 @@ fn read_tagged(path: &Path) -> lofty::error::Result<TaggedFile> {
     Probe::open(path)?.guess_file_type()?.read()
 }
 
-fn probe(path: &Path, counter: &AtomicU64, covers: &mut Covers) -> Result<Track, ScanError> {
-    let utf8_path = Utf8PathBuf::from_path_buf(path.to_path_buf())
-        .unwrap_or_else(|p| Utf8PathBuf::from(p.to_string_lossy().into_owned()));
-    let tagged = read_tagged(path).map_err(|source| ScanError::TagRead {
+fn probe(
+    found: &Found,
+    known: Option<TrackId>,
+    counter: &AtomicU64,
+    covers: &mut Covers,
+) -> Result<Track, ScanError> {
+    let utf8_path = found.path.clone();
+    let tagged = read_tagged(&found.file).map_err(|source| ScanError::TagRead {
         path: utf8_path.clone(),
         source,
     })?;
@@ -58,7 +109,7 @@ fn probe(path: &Path, counter: &AtomicU64, covers: &mut Covers) -> Result<Track,
         .unwrap_or_else(|| utf8_path.file_stem().unwrap_or("").to_string());
     let artist = tag.and_then(|t| t.artist().map(|c| c.to_string()));
     let album = tag.and_then(|t| t.album().map(|c| c.to_string()));
-    let id = TrackId(counter.fetch_add(1, Ordering::Relaxed));
+    let id = known.unwrap_or_else(|| TrackId(counter.fetch_add(1, Ordering::Relaxed)));
     Ok(Track {
         id,
         path: utf8_path,
@@ -103,28 +154,66 @@ fn is_junk(e: &walkdir::DirEntry) -> bool {
 }
 
 impl Scanner for FilesystemScanner {
-    fn scan<'a>(&'a self, root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
-        let counter = &self.counter;
-        let mut covers = Covers::new();
-        let iter = walkdir::WalkDir::new(root)
+    fn walk(&self, root: &Path) -> Walk {
+        walkdir::WalkDir::new(root)
             .sort_by_file_name()
             .into_iter()
             .filter_entry(|e| e.depth() == 0 || !is_junk(e))
-            .filter_map(|entry_res| match entry_res {
-                Ok(e) if e.file_type().is_file() => Some(e),
-                _ => None,
+            .map(|entry| entry.and_then(|e| found(&e)))
+            .fold(Walk::default(), |mut walk, item| {
+                match item {
+                    Ok(file) => walk.files.extend(file),
+                    // An error without a path could be anywhere.
+                    Err(e) => walk.unreadable.push(e.path().unwrap_or(root).to_path_buf()),
+                }
+                walk
             })
-            .filter(|e| {
-                let ext = e
-                    .path()
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg")
-            })
-            .map(move |entry| probe(entry.path(), counter, &mut covers));
-        Box::new(iter)
+    }
+
+    fn read(
+        &self,
+        found: &Found,
+        known: Option<TrackId>,
+        covers: &mut Covers,
+    ) -> Result<Track, ScanError> {
+        probe(found, known, &self.counter, covers)
+    }
+
+    fn next_id(&self) -> TrackId {
+        TrackId(self.counter.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The entry as a `Found`, or `None` if it isn't an audio file.
+fn found(e: &walkdir::DirEntry) -> Result<Option<Found>, walkdir::Error> {
+    match e.file_type().is_file() && has_audio_extension(e.path()) {
+        false => Ok(None),
+        true => Ok(Some(Found {
+            file: e.path().to_path_buf(),
+            path: Utf8PathBuf::from(e.path().to_string_lossy().into_owned()),
+            stamp: stamp_of(&e.metadata()?),
+        })),
+    }
+}
+
+fn has_audio_extension(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg")
+}
+
+fn stamp_of(m: &std::fs::Metadata) -> Stamp {
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    Stamp {
+        size: m.len(),
+        modified: modified.as_nanos() as u64,
     }
 }
 
@@ -132,12 +221,55 @@ pub struct FakeScanner {
     pub items: Vec<Result<Track, ScanError>>,
 }
 
+/// IDs for tracks a `FakeScanner` didn't come with, far above any a test
+/// picks.
+static NEXT_FAKE: AtomicU64 = AtomicU64::new(1_000_000);
+
 impl Scanner for FakeScanner {
-    fn scan<'a>(&'a self, _root: &Path) -> Box<dyn Iterator<Item = Result<Track, ScanError>> + 'a> {
-        let iter = self.items.iter().map(|r| match r {
-            Ok(t) => Ok(t.clone()),
-            Err(e) => Err(ScanError::UnsupportedFormat(e.to_string())),
-        });
-        Box::new(iter)
+    /// One file per item. `file` holds the item's position, because a
+    /// failed item has no path and tests may repeat one.
+    fn walk(&self, _root: &Path) -> Walk {
+        let files = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| Found {
+                file: PathBuf::from(i.to_string()),
+                path: match item {
+                    Ok(track) => track.path.clone(),
+                    Err(_) => Utf8PathBuf::from(format!("/failed/{i}")),
+                },
+                // Not the default, which always counts as changed.
+                stamp: Stamp {
+                    size: 1,
+                    modified: 1,
+                },
+            })
+            .collect();
+        Walk {
+            files,
+            ..Walk::default()
+        }
+    }
+
+    fn read(
+        &self,
+        found: &Found,
+        known: Option<TrackId>,
+        _covers: &mut Covers,
+    ) -> Result<Track, ScanError> {
+        let position = found.file.to_str().and_then(|s| s.parse().ok());
+        match position.and_then(|i: usize| self.items.get(i)) {
+            Some(Ok(track)) => Ok(Track {
+                id: known.unwrap_or(track.id),
+                ..track.clone()
+            }),
+            Some(Err(e)) => Err(ScanError::UnsupportedFormat(e.to_string())),
+            None => Err(ScanError::UnsupportedFormat("no such item".into())),
+        }
+    }
+
+    fn next_id(&self) -> TrackId {
+        TrackId(NEXT_FAKE.fetch_add(1, Ordering::Relaxed))
     }
 }

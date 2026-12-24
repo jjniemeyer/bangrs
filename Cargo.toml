@@ -30,6 +30,7 @@ crossbeam-channel = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 directories = "6"
+serde = { version = "1", features = ["derive"] }
 
 # Cover downloads. Graviola does the cryptography, so nothing here needs a
 # C compiler.
