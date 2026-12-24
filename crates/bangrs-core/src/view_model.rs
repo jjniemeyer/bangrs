@@ -1,7 +1,7 @@
 use crate::browse::{Formats, choose};
 use crate::cover::Cover;
 use crate::event::Event;
-use crate::library::{Library, TrackId, TrackRow};
+use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
 use crate::play_order::{ListTally, Tally, upcoming_after};
 use crate::release::ReleaseId;
@@ -100,30 +100,53 @@ impl ViewModel {
     pub fn start_list(self, tracks: &[TrackId], start: usize) -> Self {
         Self {
             list_cover: self.shown_cover(),
+            list_release: self.wanted_cover(),
             list: ListTally::new(tracks, start),
             started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
         }
     }
-    /// The cover above the track list: the first among the listed tracks,
-    /// else the first among the same album's other formats.
+    /// The cover above the track list. Any embedded cover comes before
+    /// any downloaded one, and within each the listed tracks come before
+    /// the same album's other formats.
     pub fn shown_cover(&self) -> Option<Cover> {
+        self.first_shown(|t| t.cover.clone())
+            .or_else(|| self.first_shown(|t| self.fetched.get(&t.release?).cloned()))
+    }
+    /// The first value `pick` finds among the listed tracks, then among
+    /// the same album's other formats.
+    fn first_shown<T>(&self, pick: impl Fn(&Track) -> Option<T>) -> Option<T> {
         let listed = self.tracks.iter().map(|r| r.id);
         let every_format = self.nav.source(&self.catalog).into_iter();
         listed
             .chain(every_format.flat_map(|f| f.values().flatten().copied()))
-            .find_map(|id| self.cover_of(id))
+            .find_map(|id| pick(self.library.get(id)?))
     }
     /// The release to ask for: the first among the shown tracks, when
     /// they have no cover at all.
     pub fn wanted_cover(&self) -> Option<ReleaseId> {
-        None
+        match self.shown_cover() {
+            Some(_) => None,
+            None => self.first_shown(|t| t.release),
+        }
     }
     /// A downloaded cover. If the playing list lacked it, it becomes the
     /// list's cover.
-    pub fn add_cover(self, _: ReleaseId, _: Cover) -> Self {
-        self
+    pub fn add_cover(self, release: ReleaseId, cover: Cover) -> Self {
+        match self.fetched.contains_key(&release) {
+            true => self,
+            false => {
+                let late = (self.list_release == Some(release)).then(|| cover.clone());
+                let mut fetched = self.fetched;
+                Arc::make_mut(&mut fetched).insert(release, cover);
+                Self {
+                    list_cover: self.list_cover.or(late),
+                    fetched,
+                    ..self
+                }
+            }
+        }
     }
     /// The cover beside the buttons: the playing track's own, else the
     /// one of the list it was started from. Between two tracks of a list
