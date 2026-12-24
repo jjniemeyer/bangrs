@@ -1,12 +1,16 @@
+use bangrs_art::{ArchiveSource, CoverWorker, DiskCache, GAP};
 use bangrs_core::{Library, ViewModel};
 use bangrs_scan::{FilesystemScanner, Scanner};
+use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
 use bangrs_ui::{MainWindow, PickState, bind, on_pick_library, wire_window};
 use slint::ComponentHandle;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
@@ -27,15 +31,39 @@ fn main() -> anyhow::Result<()> {
     let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FilesystemScanner::new());
     let dispatcher: Arc<dyn Dispatcher> = Arc::new(SlintDispatcher);
     let pick_state = Arc::new(PickState::new());
+
+    let dirs = directories::ProjectDirs::from("", "", "bangrs");
+    let covers = dirs.as_ref().map(|d| d.cache_dir().join("covers"));
+    let setting = Setting(dirs.map(|d| d.config_dir().join("download-artwork")));
+    let online = Arc::new(AtomicBool::new(setting.is_on()));
+    window.set_download_artwork(setting.is_on());
+    let (requests, asked) = mpsc::channel();
+
     let main_fx = Arc::new(MainSideEffects {
         link: link.clone(),
         vm: vm.clone(),
         handlers,
         window_weak: window.as_weak(),
         covers: Default::default(),
+        artwork: Artwork {
+            requests,
+            online: online.clone(),
+            setting,
+        },
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
     wire_window(&window, main_fx.clone());
+
+    // Never joined: a download may take 20 s, and closing the window
+    // shouldn't wait for it.
+    let worker = CoverWorker {
+        cache: DiskCache::new(covers),
+        source: ArchiveSource::default(),
+        online,
+        gap: GAP,
+    };
+    let deliver = deliver_to(Arc::downgrade(&main_fx), dispatcher.clone());
+    thread::spawn(move || worker.run(asked, deliver));
 
     {
         let picker = picker.clone();

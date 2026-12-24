@@ -48,6 +48,9 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
     let f = fx.clone();
     window.on_back_clicked(move || f.navigate(Step::Back));
 
+    let f = fx.clone();
+    window.on_download_artwork_toggled(move |on| f.set_download_artwork(on));
+
     window.on_format_chosen(move |label| {
         fx.navigate(Step::Format(label.to_string()));
         fx.send_upcoming();

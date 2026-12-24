@@ -12,8 +12,10 @@ path = "src/main.rs"
 bangrs-core = { path = "../bangrs-core" }
 bangrs-audio = { path = "../bangrs-audio" }
 bangrs-scan = { path = "../bangrs-scan" }
+bangrs-art = { path = "../bangrs-art" }
 anyhow = { workspace = true }
 camino = { workspace = true }
+directories = { workspace = true }
 slint = { workspace = true }
 rfd = { workspace = true }
 crossbeam-channel = { workspace = true }
@@ -25,3 +27,4 @@ slint-build = "1.16"
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.16.1"
+tempfile = { workspace = true }

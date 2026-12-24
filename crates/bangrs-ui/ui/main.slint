@@ -1,6 +1,7 @@
 // Minimal Slint UI — green agent can iterate.
 import {
-    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView
+    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView,
+    Switch
 } from "std-widgets.slint";
 
 export component MainWindow inherits Window {
@@ -19,6 +20,7 @@ export component MainWindow inherits Window {
     // Width 0 means there is no cover.
     in-out property <image> shown-cover;
     in-out property <image> playing-cover;
+    in-out property <bool> download-artwork: false;
 
     // The browser: the drill-down list on the left.
     in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
@@ -39,6 +41,7 @@ export component MainWindow inherits Window {
     callback entry-opened(int);      // row of the entry list
     callback back-clicked();
     callback format-chosen(string);  // a label from `formats`
+    callback download-artwork-toggled(bool);
 
     VerticalBox {
         HorizontalBox {
@@ -66,6 +69,13 @@ export component MainWindow inherits Window {
                 width: 48px;
                 height: 48px;
                 image-fit: contain;
+            }
+            Switch {
+                text: "Download missing artwork";
+                checked <=> root.download-artwork;
+                toggled => {
+                    root.download-artwork-toggled(root.download-artwork);
+                }
             }
         }
 

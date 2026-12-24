@@ -1,10 +1,12 @@
 use crate::browse::{Formats, choose};
 use crate::cover::Cover;
 use crate::event::Event;
-use crate::library::{Library, TrackId, TrackRow};
+use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
 use crate::play_order::{ListTally, Tally, upcoming_after};
+use crate::release::ReleaseId;
 use camino::Utf8Path;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -36,6 +38,10 @@ pub struct ViewModel {
     pub playing_from: Formats,
     /// The cover of the album or folder the last list came from.
     pub list_cover: Option<Cover>,
+    /// The release whose cover the last list lacked when it started.
+    pub list_release: Option<ReleaseId>,
+    /// Downloaded covers. Shared, because the timer clones the view model.
+    pub fetched: Arc<HashMap<ReleaseId, Cover>>,
     /// The loaded library.
     pub library: Arc<Library>,
 }
@@ -94,20 +100,53 @@ impl ViewModel {
     pub fn start_list(self, tracks: &[TrackId], start: usize) -> Self {
         Self {
             list_cover: self.shown_cover(),
+            list_release: self.wanted_cover(),
             list: ListTally::new(tracks, start),
             started_at: tracks.get(start).copied(),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
         }
     }
-    /// The cover above the track list: the first among the listed tracks,
-    /// else the first among the same album's other formats.
+    /// The cover above the track list. Any embedded cover comes before
+    /// any downloaded one, and within each the listed tracks come before
+    /// the same album's other formats.
     pub fn shown_cover(&self) -> Option<Cover> {
+        self.first_shown(|t| t.cover.clone())
+            .or_else(|| self.first_shown(|t| self.fetched.get(&t.release?).cloned()))
+    }
+    /// The first value `pick` finds among the listed tracks, then among
+    /// the same album's other formats.
+    fn first_shown<T>(&self, pick: impl Fn(&Track) -> Option<T>) -> Option<T> {
         let listed = self.tracks.iter().map(|r| r.id);
         let every_format = self.nav.source(&self.catalog).into_iter();
         listed
             .chain(every_format.flat_map(|f| f.values().flatten().copied()))
-            .find_map(|id| self.cover_of(id))
+            .find_map(|id| pick(self.library.get(id)?))
+    }
+    /// The release to ask for: the first among the shown tracks, when
+    /// they have no cover at all.
+    pub fn wanted_cover(&self) -> Option<ReleaseId> {
+        match self.shown_cover() {
+            Some(_) => None,
+            None => self.first_shown(|t| t.release),
+        }
+    }
+    /// A downloaded cover. If the playing list lacked it, it becomes the
+    /// list's cover.
+    pub fn add_cover(self, release: ReleaseId, cover: Cover) -> Self {
+        match self.fetched.contains_key(&release) {
+            true => self,
+            false => {
+                let late = (self.list_release == Some(release)).then(|| cover.clone());
+                let mut fetched = self.fetched;
+                Arc::make_mut(&mut fetched).insert(release, cover);
+                Self {
+                    list_cover: self.list_cover.or(late),
+                    fetched,
+                    ..self
+                }
+            }
+        }
     }
     /// The cover beside the buttons: the playing track's own, else the
     /// one of the list it was started from. Between two tracks of a list
@@ -215,6 +254,7 @@ mod tests {
             album_artist: None,
             format: crate::library::AudioFormat::MP3,
             cover: None,
+            release: None,
         }
     }
 
@@ -559,5 +599,126 @@ mod tests {
         let vm = vm_of(vec![at(1, "X", Some(&c)), at(3, "Y", None)]).navigate(Step::Open(0));
         let vm = play(vm, 0).apply(&Event::PlaybackStopped);
         assert_eq!(vm.playing_cover(), None);
+    }
+
+    // ----- downloaded covers -----
+
+    /// A track without an embedded cover, from the given release.
+    fn released(id: u64, dir: &str, release: u128) -> Track {
+        Track {
+            release: Some(ReleaseId(release)),
+            ..at(id, dir, None)
+        }
+    }
+
+    #[test]
+    fn a_downloaded_cover_shows() {
+        let c = cover(3);
+        let vm = vm_of(vec![released(1, "X", 7), released(3, "Y", 8)])
+            .navigate(Step::Open(0))
+            .add_cover(ReleaseId(7), c.clone());
+        assert_eq!(vm.shown_cover(), Some(c));
+    }
+
+    #[test]
+    fn an_embedded_cover_beats_a_downloaded_one() {
+        // The Vorbis tracks are listed. Only the MP3 has a cover inside.
+        let (embedded, downloaded) = (cover(3), cover(4));
+        let vorbis = |id| Track {
+            format: AudioFormat::VORBIS,
+            track_number: Some(id as u32 - 10),
+            ..released(id, "X", 7)
+        };
+        let vm = vm_of(vec![
+            at(1, "X", Some(&embedded)),
+            vorbis(11),
+            vorbis(12),
+            at(3, "Y", None),
+        ])
+        .navigate(Step::Open(0))
+        .navigate(Step::Format("Vorbis".into()))
+        .add_cover(ReleaseId(7), downloaded);
+        assert_eq!(vm.tracks.len(), 2, "the Vorbis tracks are listed");
+        assert_eq!(vm.shown_cover(), Some(embedded));
+    }
+
+    #[test]
+    fn a_cover_is_wanted_only_when_none_shows() {
+        let c = cover(3);
+        let vm = vm_of(vec![
+            released(1, "X", 7),
+            Track {
+                cover: Some(c.clone()),
+                ..released(3, "Y", 8)
+            },
+        ]);
+        assert_eq!(vm.wanted_cover(), None, "nothing listed at the root");
+        let bare = vm.clone().navigate(Step::Open(0));
+        assert_eq!(bare.wanted_cover(), Some(ReleaseId(7)));
+        let embedded = vm.navigate(Step::Open(1));
+        assert_eq!(embedded.wanted_cover(), None, "an embedded cover");
+        let downloaded = bare.add_cover(ReleaseId(7), c);
+        assert_eq!(downloaded.wanted_cover(), None, "a downloaded cover");
+    }
+
+    #[test]
+    fn the_first_release_is_wanted() {
+        let vm = vm_of(vec![
+            at(1, "X", None),
+            released(2, "X", 7),
+            released(3, "X", 8),
+            at(4, "Y", None),
+        ])
+        .navigate(Step::Open(0));
+        assert_eq!(vm.wanted_cover(), Some(ReleaseId(7)));
+    }
+
+    #[test]
+    fn a_late_cover_reaches_the_playing_album() {
+        let c = cover(3);
+        let vm = vm_of(vec![
+            released(1, "X", 7),
+            released(2, "X", 7),
+            released(3, "Y", 8),
+        ])
+        .navigate(Step::Open(0));
+        let vm = play(vm, 0)
+            .navigate(Step::Open(1))
+            .add_cover(ReleaseId(7), c.clone());
+        assert_eq!(vm.shown_cover(), None, "Y is open");
+        assert_eq!(vm.playing_cover(), Some(c.clone()));
+        let vm = vm.apply(&Event::TrackEnded {
+            track_id: TrackId(1),
+        });
+        assert_eq!(vm.current_track, None);
+        assert_eq!(vm.playing_cover(), Some(c), "between two tracks");
+    }
+
+    #[test]
+    fn a_late_cover_survives_a_library_swap() {
+        let c = cover(3);
+        let vm = vm_of(vec![released(1, "X", 7), released(3, "Y", 8)]).navigate(Step::Open(0));
+        let other = Arc::new(Library::new(vec![at(9, "Z", None)]));
+        let vm = play(vm, 0)
+            .set_library(other, Utf8Path::new("/m"))
+            .add_cover(ReleaseId(7), c.clone());
+        assert_eq!(vm.playing_cover(), Some(c));
+    }
+
+    #[test]
+    fn another_releases_cover_changes_nothing_shown() {
+        let vm = vm_of(vec![released(1, "X", 7), released(3, "Y", 8)]).navigate(Step::Open(0));
+        let vm = play(vm, 0).add_cover(ReleaseId(9), cover(3));
+        assert_eq!((vm.shown_cover(), vm.playing_cover()), (None, None));
+    }
+
+    #[test]
+    fn a_second_cover_for_a_release_is_ignored() {
+        let (first, second) = (cover(3), cover(4));
+        let vm = vm_of(vec![released(1, "X", 7), released(3, "Y", 8)])
+            .navigate(Step::Open(0))
+            .add_cover(ReleaseId(7), first.clone())
+            .add_cover(ReleaseId(7), second);
+        assert_eq!(vm.shown_cover(), Some(first));
     }
 }

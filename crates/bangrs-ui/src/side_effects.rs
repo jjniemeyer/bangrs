@@ -7,16 +7,17 @@
 //! and `handlers`, plus a `slint::Weak<MainWindow>` for `bind` reachability.
 
 use crate::PlayerHandle;
+use crate::artwork::Artwork;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
-use bangrs_core::{Cover, Library, Step, Track, TrackId, ViewModel, scan_summary};
+use bangrs_core::{Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary};
 use camino::Utf8PathBuf;
 use slint::{
     Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StandardListViewItem,
     VecModel,
 };
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -95,6 +96,7 @@ pub struct MainSideEffects {
     pub handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>>,
     pub window_weak: slint::Weak<crate::MainWindow>,
     pub covers: Mutex<WindowCovers>,
+    pub artwork: Artwork,
 }
 
 impl MainSideEffects {
@@ -155,6 +157,39 @@ impl MainSideEffects {
             .for_each(|i| w.set_playing_cover(i));
     }
 
+    /// A cover from the worker. Runs on the UI thread, like the timer in
+    /// `main.rs`, which writes the view model back after each tick.
+    pub fn cover_arrived(&self, release: ReleaseId, cover: Cover) {
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            *vm = vm.clone().add_cover(release, cover);
+            vm.clone()
+        };
+        if let Some(w) = self.window_weak.upgrade() {
+            self.refresh(&w, &vm);
+        }
+    }
+
+    /// The switch. Turning it on also asks for the open album's cover.
+    pub fn set_download_artwork(&self, on: bool) {
+        self.artwork.online.store(on, Ordering::Relaxed);
+        if let Err(e) = self.artwork.setting.save(on) {
+            tracing::warn!("couldn't save the artwork setting: {e}");
+        }
+        if on {
+            let vm = self.vm.lock().unwrap().clone();
+            self.ask_for_cover(&vm);
+        }
+    }
+
+    /// Ask for the open album's cover if it has none. A failed send means
+    /// the worker is gone, and the album simply shows no cover.
+    fn ask_for_cover(&self, vm: &ViewModel) {
+        vm.wanted_cover().into_iter().for_each(|id| {
+            let _ = self.artwork.requests.send(id);
+        });
+    }
+
     /// Point Play at the listed tracks and copy the browser into the
     /// window. Called without the view model locked, since Slint may call
     /// back into it.
@@ -170,6 +205,7 @@ impl MainSideEffects {
             show_browser(&w, vm);
             self.refresh(&w, vm);
         }
+        self.ask_for_cover(vm);
     }
 }
 

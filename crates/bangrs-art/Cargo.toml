@@ -1,0 +1,17 @@
+[package]
+name = "bangrs-art"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bangrs-core = { path = "../bangrs-core" }
+bangrs-scan = { path = "../bangrs-scan" }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ureq = { workspace = true }
+rustls-graviola = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }
+tempfile = { workspace = true }

@@ -4,11 +4,12 @@ members = [
     "crates/bangrs-core",
     "crates/bangrs-audio",
     "crates/bangrs-scan",
+    "crates/bangrs-art",
     "crates/bangrs-ui",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
@@ -28,6 +29,16 @@ rtrb = "0.3"
 crossbeam-channel = "0.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6"
+
+# Cover downloads. Graviola does the cryptography, so nothing here needs a
+# C compiler.
+rustls-graviola = "0.4"
+
+[workspace.dependencies.ureq]
+version = "3.6"
+default-features = false
+features = ["rustls-no-provider", "rustls-webpki-roots"]
 
 # Cover art. The same version Slint already brings in.
 [workspace.dependencies.image]

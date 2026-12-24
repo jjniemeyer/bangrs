@@ -4,6 +4,7 @@ pub mod event;
 pub mod library;
 pub mod nav;
 pub mod play_order;
+pub mod release;
 pub mod view_model;
 
 pub use cover::Cover;
@@ -11,4 +12,5 @@ pub use event::Event;
 pub use library::{AlbumId, AudioFormat, Library, Track, TrackId, TrackRow, sort_tracks};
 pub use nav::{BrowseMode, Catalog, Nav, Node, Step};
 pub use play_order::{ListTally, Tally, album_position, upcoming_after};
+pub use release::ReleaseId;
 pub use view_model::{ViewModel, scan_summary};

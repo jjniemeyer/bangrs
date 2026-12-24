@@ -123,6 +123,7 @@ mod tests {
             album_artist: None,
             format: AudioFormat::MP3,
             cover: None,
+            release: None,
         }
     }
 

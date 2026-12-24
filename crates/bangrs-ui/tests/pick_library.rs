@@ -176,6 +176,7 @@ fn track(id: u64, title: &str) -> Track {
         album_artist: None,
         format: AudioFormat::MP3,
         cover: None,
+        release: None,
     }
 }
 
