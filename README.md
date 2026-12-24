@@ -34,7 +34,7 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 
 1. Click **Pick Library** and choose a folder containing audio files.
 2. Browse by **Folders** or **Artists** on the left; the open album's tracks show on the right.
-3. Select a track and press **Play**. The album plays from there to its end. **Pause** and **Stop** work as expected.
+3. Select a track and press **Play**. The album plays from there to its end. While it plays, the button reads **Pause**; select another track and it reads **Play** again. **Previous** goes back a track, or restarts this one after 3 seconds. **Skip** goes to the next one.
 
 ## Missing artwork
 
