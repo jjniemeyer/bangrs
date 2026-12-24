@@ -381,7 +381,9 @@ fn play_resumes_on_the_playing_track() {
         .apply(&Event::PlaybackPaused)
         .navigate(Step::Select(1));
     assert!(paused.play_resumes());
-    assert!(!paused.navigate(Step::Select(2)).play_resumes());
+    assert!(!paused.clone().navigate(Step::Select(2)).play_resumes());
+    let first = paused.navigate(Step::Select(0));
+    assert!(!first.play_resumes(), "where the list started");
 }
 
 #[test]

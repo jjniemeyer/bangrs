@@ -893,3 +893,14 @@ fn a_position_update_leaves_the_highlight_alone() {
     h.event(Event::PositionUpdate { ms: 200 });
     assert_eq!(h.window.get_selected_row(), -1);
 }
+
+#[test]
+fn the_first_track_can_be_started_again_while_paused() {
+    let h = Harness::new();
+    h.play_vorbis();
+    h.event(started(24));
+    h.event(Event::PlaybackPaused);
+    h.click("A — v1");
+    h.click("Play");
+    assert_eq!(h.plays(), vec![23]);
+}
