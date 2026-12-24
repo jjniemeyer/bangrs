@@ -1,9 +1,9 @@
-use crate::browse::Formats;
+use crate::browse::{Formats, choose};
 use crate::cover::Cover;
 use crate::event::Event;
 use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
-use crate::play_order::{ListTally, Tally};
+use crate::play_order::{ListTally, Tally, played_before, upcoming_after};
 use crate::release::ReleaseId;
 use camino::Utf8Path;
 use std::collections::HashMap;
@@ -167,24 +167,48 @@ impl ViewModel {
     fn cover_of(&self, id: TrackId) -> Option<Cover> {
         self.library.get(id)?.cover.clone()
     }
-    /// Whether Play on the selected row resumes instead of starting it:
-    /// playback is paused and the row is the one the list started at.
-    pub fn play_resumes(&self) -> bool {
-        self.is_paused && self.started_at.is_some() && self.nav.selected == self.started_at
+    /// Whether the selected row asks for nothing new: none is highlighted,
+    /// or it is the playing track or the one the list started at.
+    fn selection_is_current(&self) -> bool {
+        let selected = self.nav.selected;
+        self.selected_row() < 0 || selected == self.current_track || selected == self.started_at
     }
+
+    /// A list is going and its next track hasn't started yet.
+    fn between_tracks(&self) -> bool {
+        !self.is_paused && self.current_track.is_none() && self.list.is_some()
+    }
+
     /// Whether the combined button reads Pause.
     pub fn shows_pause(&self) -> bool {
-        false
+        (self.is_playing || self.between_tracks()) && self.selection_is_current()
     }
 
     /// Whether Previous and Skip are enabled.
     pub fn can_skip(&self) -> bool {
-        false
+        self.is_playing || self.is_paused || self.between_tracks()
+    }
+
+    /// Whether Play on the selected row resumes instead of starting it:
+    /// playback is paused, and the row is the playing track or the one the
+    /// list started at.
+    pub fn play_resumes(&self) -> bool {
+        self.is_paused
+            && self.nav.selected.is_some()
+            && (self.nav.selected == self.started_at || self.nav.selected == self.current_track)
     }
 
     /// The preferred format's tracks on each side of the playing one.
+    /// `None` when nothing plays, or the playing track isn't in the loaded
+    /// library.
     pub fn around(&self) -> Option<(Vec<TrackId>, Vec<TrackId>)> {
-        None
+        let current = self.library.get(self.current_track?)?;
+        let (_, ids) = choose(&self.playing_from, self.nav.format)?;
+        let album = || ids.iter().filter_map(|&id| self.library.get(id));
+        Some((
+            played_before(album(), current),
+            upcoming_after(album(), current),
+        ))
     }
     /// The UI sent `Command::SetList` whose `after` is `upcoming`.
     pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {

@@ -35,10 +35,15 @@ pub fn upcoming_after<'a>(
 /// The other side of `upcoming_after`: every track of `album` whose
 /// position comes before `current`'s.
 pub fn played_before<'a>(
-    _album: impl IntoIterator<Item = &'a Track>,
-    _current: &Track,
+    album: impl IntoIterator<Item = &'a Track>,
+    current: &Track,
 ) -> Vec<TrackId> {
-    Vec::new()
+    let here = album_position(current);
+    album
+        .into_iter()
+        .filter(|t| album_position(t) < here)
+        .map(|t| t.id)
+        .collect()
 }
 
 /// One play list, followed on the UI side through the engine's events.
