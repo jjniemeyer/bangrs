@@ -48,16 +48,51 @@ pub enum Severity {
     KnownFailure,
 }
 
-/// Sort one stream error by `kind` and mark `failed` if the stream has
-/// died. Called from the device's error callback.
-pub fn note_error(kind: cpal::ErrorKind, failed: &AtomicBool) -> Severity {
+/// What one stream's callbacks have seen. The output shares it with them,
+/// and hands it to whoever wants to watch the stream (`CpalOutput::health`).
+#[derive(Debug, Default)]
+pub struct StreamHealth {
+    /// Set once the stream has died (see `note_error`). The engine then
+    /// reopens the device.
+    failed: AtomicBool,
+    /// Underruns the backend reported: the device ran dry because a
+    /// callback came late. cpal recovers from each by itself.
+    xruns: AtomicU64,
+    /// Callbacks that could not be filled entirely from the ring — a
+    /// starvation *window*, not a sample count. At ~5 ms quanta one
+    /// ~100 ms starvation counts ~20 callbacks. A stream left live with
+    /// nothing to play (paused, or after the last track) counts too.
+    short_reads: AtomicU64,
+}
+
+impl StreamHealth {
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub fn xruns(&self) -> u64 {
+        self.xruns.load(Ordering::Relaxed)
+    }
+
+    pub fn short_reads(&self) -> u64 {
+        self.short_reads.load(Ordering::Relaxed)
+    }
+}
+
+/// Sort one stream error by `kind`: count an underrun, and mark the
+/// stream failed if it has died. Called from the device's error callback.
+pub fn note_error(kind: cpal::ErrorKind, health: &StreamHealth) -> Severity {
     use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
     match kind {
-        // cpal re-prepares after an xrun and reroutes on a device change
-        // by itself; a refused real-time priority only means more risk of
-        // glitches.
-        Xrun | RealtimeDenied | DeviceChanged => Severity::Recovered,
-        _ => match failed.swap(true, Ordering::AcqRel) {
+        // cpal re-prepares after an xrun by itself.
+        Xrun => {
+            health.xruns.fetch_add(1, Ordering::Relaxed);
+            Severity::Recovered
+        }
+        // cpal reroutes on a device change by itself; a refused real-time
+        // priority only means more risk of glitches.
+        RealtimeDenied | DeviceChanged => Severity::Recovered,
+        _ => match health.failed.swap(true, Ordering::AcqRel) {
             false => Severity::NewFailure,
             true => Severity::KnownFailure,
         },
@@ -87,14 +122,8 @@ pub struct CpalOutput {
     /// half can reclaim slots, and the consumer lives in the callback — so a
     /// producer-side `clear()` cannot drain the ring itself.
     discard: Arc<AtomicBool>,
-    /// Incremented once per callback that could not be filled entirely from the
-    /// ring — a starvation *window*, not a sample count. At ~5 ms quanta one
-    /// ~100 ms starvation logs ~20 callbacks.
-    short_reads: Arc<AtomicU64>,
-    /// Set by the error callback once the stream has died (see
-    /// `note_error`). The engine then reopens the device; cpal can't
-    /// recover a lost device by itself and keeps polling it.
-    failed: Arc<AtomicBool>,
+    /// Shared with both device callbacks: failure, underruns, short reads.
+    health: Arc<StreamHealth>,
 }
 
 impl CpalOutput {
@@ -127,18 +156,19 @@ impl CpalOutput {
         }
         let sample_rate = config.sample_rate;
 
-        // `Consumer` is not `Clone`: split once here and move it into whichever
-        // match arm is taken.
-        let (producer, mut consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
-        let live = Arc::new(AtomicBool::new(false));
-        let discard = Arc::new(AtomicBool::new(false));
-        let short_reads = Arc::new(AtomicU64::new(0));
-        let failed = Arc::new(AtomicBool::new(false));
-        // A dead stream reports an error on every poll, thousands a
+        // `Consumer` is not `Clone`: it moves into whichever match arm is
+        // taken.
+        let (output, mut consumer) = Self::ring(sample_rate, channels);
+        let (live, discard, health) = (
+            output.live.clone(),
+            output.discard.clone(),
+            output.health.clone(),
+        );
+        // A dead stream can report an error on every poll, thousands a
         // second: log only its first.
         let err_fn = {
-            let failed = failed.clone();
-            move |e: cpal::Error| match note_error(e.kind(), &failed) {
+            let health = health.clone();
+            move |e: cpal::Error| match note_error(e.kind(), &health) {
                 Severity::Recovered => tracing::warn!("cpal stream error: {e}"),
                 Severity::NewFailure => {
                     tracing::error!("cpal stream failed, reopening the device: {e}")
@@ -148,56 +178,44 @@ impl CpalOutput {
         };
 
         let stream = match sample_format {
-            SampleFormat::F32 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [f32], _| {
-                        drain_into(&mut consumer, &live, &discard, &short_reads, data)
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::I16 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [i16], _| {
-                        drain_into_convert(
-                            &mut consumer,
-                            &live,
-                            &discard,
-                            &short_reads,
-                            data,
-                            f32_to_i16,
-                        )
-                    },
-                    err_fn,
-                    None,
-                )
-            }
-            SampleFormat::U16 => {
-                let (live, discard, short_reads) =
-                    (live.clone(), discard.clone(), short_reads.clone());
-                device.build_output_stream(
-                    config,
-                    move |data: &mut [u16], _| {
-                        drain_into_convert(
-                            &mut consumer,
-                            &live,
-                            &discard,
-                            &short_reads,
-                            data,
-                            f32_to_u16,
-                        )
-                    },
-                    err_fn,
-                    None,
-                )
-            }
+            SampleFormat::F32 => device.build_output_stream(
+                config,
+                move |data: &mut [f32], _| {
+                    drain_into(&mut consumer, &live, &discard, &health.short_reads, data)
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::I16 => device.build_output_stream(
+                config,
+                move |data: &mut [i16], _| {
+                    drain_into_convert(
+                        &mut consumer,
+                        &live,
+                        &discard,
+                        &health.short_reads,
+                        data,
+                        f32_to_i16,
+                    )
+                },
+                err_fn,
+                None,
+            ),
+            SampleFormat::U16 => device.build_output_stream(
+                config,
+                move |data: &mut [u16], _| {
+                    drain_into_convert(
+                        &mut consumer,
+                        &live,
+                        &discard,
+                        &health.short_reads,
+                        data,
+                        f32_to_u16,
+                    )
+                },
+                err_fn,
+                None,
+            ),
             other => {
                 return Err(AudioError::UnsupportedFormat(format!(
                     "sample format {other:?}"
@@ -215,25 +233,29 @@ impl CpalOutput {
             .play()
             .map_err(|e| AudioError::Output(e.to_string()))?;
 
-        Ok((
-            Self {
-                producer,
-                sample_rate,
-                channels,
-                live,
-                discard,
-                short_reads,
-                failed,
-            },
-            stream,
-        ))
+        Ok((output, stream))
     }
 
-    /// Count of callbacks that could not be filled entirely from the ring.
-    /// Deliberately not wired to any `Event` yet — UI starvation policy is a
-    /// later slice.
-    pub fn short_reads(&self) -> u64 {
-        self.short_reads.load(Ordering::Relaxed)
+    /// An output and the consumer half of its ring, with no device behind
+    /// them. `open` moves the consumer into the device callback.
+    fn ring(sample_rate: u32, channels: u16) -> (Self, Consumer<f32>) {
+        let (producer, consumer) = RingBuffer::<f32>::new(RING_CAPACITY);
+        let output = Self {
+            producer,
+            sample_rate,
+            channels,
+            live: Arc::new(AtomicBool::new(false)),
+            discard: Arc::new(AtomicBool::new(false)),
+            health: Arc::new(StreamHealth::default()),
+        };
+        (output, consumer)
+    }
+
+    /// This stream's failure flag and dropout counters. They stay
+    /// readable after the output is replaced. Not wired to any `Event`
+    /// yet.
+    pub fn health(&self) -> Arc<StreamHealth> {
+        self.health.clone()
     }
 }
 
@@ -397,7 +419,7 @@ impl Output for CpalOutput {
     }
 
     fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+        self.health.failed()
     }
 }
 
@@ -693,23 +715,67 @@ mod tests {
     }
 
     #[test]
-    fn buffered_samples_tracks_pushes() {
-        let mut rig = Rig::new();
-        rig.push(&[0.1; 3]);
-        rig.push(&[0.2; 2]);
-        assert_eq!(rig.occupied(), 5);
+    fn buffered_samples_tracks_writes_and_drains() {
+        let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 3]);
+        output.write(&[0.2; 2]);
+        assert_eq!(output.buffered_samples(), 5);
+
+        output.start();
+        let mut out = [0.0f32; 4];
+        drain_into(
+            &mut consumer,
+            &output.live,
+            &output.discard,
+            &output.health.short_reads,
+            &mut out,
+        );
+        assert_eq!(output.buffered_samples(), 1);
+        assert_eq!(output.health().short_reads(), 0);
+    }
+
+    #[test]
+    fn clear_empties_the_ring_at_the_next_callback() {
+        let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
+        output.write(&[0.1; 100]);
+        output.start();
+        output.clear();
+        assert!(!output.is_live());
+        let mut out = [9.0f32; 4];
+        drain_into(
+            &mut consumer,
+            &output.live,
+            &output.discard,
+            &output.health.short_reads,
+            &mut out,
+        );
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(output.buffered_samples(), 0);
+        assert_eq!(output.health().short_reads(), 0);
     }
 
     #[test]
     fn errors_the_backend_recovers_from_leave_the_stream_alive() {
         use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
-        let failed = AtomicBool::new(false);
+        let health = StreamHealth::default();
         [Xrun, RealtimeDenied, DeviceChanged]
             .into_iter()
             .for_each(|kind| {
-                assert_eq!(note_error(kind, &failed), Severity::Recovered, "{kind:?}")
+                assert_eq!(note_error(kind, &health), Severity::Recovered, "{kind:?}")
             });
-        assert!(!failed.load(Ordering::Acquire));
+        assert!(!health.failed());
+    }
+
+    #[test]
+    fn only_underruns_are_counted_as_xruns() {
+        use cpal::ErrorKind::{BackendError, DeviceChanged, RealtimeDenied, Xrun};
+        let health = StreamHealth::default();
+        [Xrun, RealtimeDenied, Xrun, DeviceChanged, BackendError]
+            .into_iter()
+            .for_each(|kind| {
+                note_error(kind, &health);
+            });
+        assert_eq!(health.xruns(), 2);
     }
 
     #[test]
@@ -718,21 +784,21 @@ mod tests {
         [DeviceNotAvailable, BackendError, StreamInvalidated]
             .into_iter()
             .for_each(|kind| {
-                let failed = AtomicBool::new(false);
-                assert_eq!(note_error(kind, &failed), Severity::NewFailure, "{kind:?}");
-                assert!(failed.load(Ordering::Acquire), "{kind:?}");
+                let health = StreamHealth::default();
+                assert_eq!(note_error(kind, &health), Severity::NewFailure, "{kind:?}");
+                assert!(health.failed(), "{kind:?}");
             });
     }
 
     #[test]
     fn a_failed_stream_reports_its_failure_once() {
-        let failed = AtomicBool::new(false);
+        let health = StreamHealth::default();
         let kinds = [
             cpal::ErrorKind::DeviceNotAvailable,
             cpal::ErrorKind::DeviceNotAvailable,
             cpal::ErrorKind::BackendError,
         ];
-        let seen: Vec<_> = kinds.into_iter().map(|k| note_error(k, &failed)).collect();
+        let seen: Vec<_> = kinds.into_iter().map(|k| note_error(k, &health)).collect();
         assert_eq!(
             seen,
             [
@@ -745,14 +811,12 @@ mod tests {
 
     #[test]
     fn an_underrun_after_a_failure_is_still_recovered() {
-        let failed = AtomicBool::new(true);
+        let health = StreamHealth::default();
+        note_error(cpal::ErrorKind::DeviceNotAvailable, &health);
         assert_eq!(
-            note_error(cpal::ErrorKind::Xrun, &failed),
+            note_error(cpal::ErrorKind::Xrun, &health),
             Severity::Recovered
         );
-        assert!(
-            failed.load(Ordering::Acquire),
-            "an underrun doesn't revive a dead stream"
-        );
+        assert!(health.failed(), "an underrun doesn't revive a dead stream");
     }
 }
