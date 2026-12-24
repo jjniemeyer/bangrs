@@ -15,8 +15,18 @@ pub enum ScanError {
 }
 
 impl ScanError {
-    /// Stub.
+    /// The disk failed, not the file: a drive that went away, or a file we
+    /// may not open. Reading it later may work, though its size and date
+    /// stay the same.
     pub fn is_disk_error(&self) -> bool {
-        false
+        use std::io::ErrorKind::{InvalidData, UnexpectedEof};
+        match self {
+            Self::TagRead { source, .. } => match source.kind() {
+                // These come from damaged files.
+                lofty::error::ErrorKind::Io(e) => !matches!(e.kind(), InvalidData | UnexpectedEof),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 }
