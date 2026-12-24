@@ -5,7 +5,6 @@ use image::{DynamicImage, load_from_memory};
 use lofty::picture::PictureType;
 use lofty::tag::Tag;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The longest side of a stored cover, in pixels.
 pub const COVER_EDGE: u32 = 256;
@@ -20,10 +19,8 @@ pub fn cover_of(tag: &Tag, covers: &mut Covers) -> Option<Cover> {
         .get_picture_type(PictureType::CoverFront)
         .or_else(|| tag.pictures().first())?
         .data();
-    let mut hasher = DefaultHasher::new();
-    data.hash(&mut hasher);
     covers
-        .entry(hasher.finish())
+        .entry(fnv1a(data))
         .or_insert_with(|| decode_cover(data))
         .clone()
 }
@@ -45,7 +42,14 @@ fn from_image(img: DynamicImage) -> Cover {
     Cover::new(width, height, rgba.into_raw())
 }
 
-/// Stub.
-pub fn fnv1a(_data: &[u8]) -> u64 {
-    0
+/// The standard starting value and multiplier for 64-bit FNV-1a.
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+/// A 64-bit FNV-1a hash. Saved files are named by it, so it must never
+/// change. `DefaultHasher` may, between Rust versions.
+pub fn fnv1a(data: &[u8]) -> u64 {
+    data.iter().fold(FNV_OFFSET_BASIS, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(FNV_PRIME)
+    })
 }
