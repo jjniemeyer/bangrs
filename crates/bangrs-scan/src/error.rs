@@ -13,3 +13,10 @@ pub enum ScanError {
     #[error("unsupported format: {0}")]
     UnsupportedFormat(String),
 }
+
+impl ScanError {
+    /// Stub.
+    pub fn is_disk_error(&self) -> bool {
+        false
+    }
+}

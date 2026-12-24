@@ -1,5 +1,6 @@
-use bangrs_core::{AudioFormat, Track};
-use bangrs_scan::{FilesystemScanner, Scanner, format_of};
+use bangrs_core::{AudioFormat, Track, TrackId};
+use bangrs_scan::cover::Covers;
+use bangrs_scan::{FilesystemScanner, ScanError, Scanner, format_of};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
@@ -257,4 +258,66 @@ fn other_file_types_are_other() {
     [FileType::Speex, FileType::Aac, FileType::Mp4]
         .into_iter()
         .for_each(|ft| assert_eq!(format_of(ft), AudioFormat::OTHER, "{ft:?}"));
+}
+
+// ----- savedLibrary -----
+
+#[test]
+fn walk_lists_files_with_size_and_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.mp3");
+    copy_fixture("sine-440-1s.mp3", &file);
+    fs::write(dir.path().join("notes.txt"), b"text").unwrap();
+    let walk = FilesystemScanner::new().walk(dir.path());
+    assert_eq!(walk.files.len(), 1);
+    let found = &walk.files[0];
+    assert_eq!(found.file, file);
+    assert_eq!(found.stamp.size, fs::metadata(&file).unwrap().len());
+    assert!(found.stamp.modified > 0);
+    assert!(walk.unreadable.is_empty());
+}
+
+/// Needs a normal user: root can read every folder.
+#[cfg(unix)]
+#[test]
+fn walk_names_folders_it_cannot_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    copy_fixture("sine-440-1s.mp3", &dir.path().join("a.mp3"));
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    let mode = |m| fs::set_permissions(&locked, PermissionsExt::from_mode(m));
+    mode(0o000).unwrap();
+    let walk = FilesystemScanner::new().walk(dir.path());
+    // Put it back first, so the folder can be deleted if this fails.
+    mode(0o755).unwrap();
+    assert_eq!(walk.files.len(), 1);
+    assert_eq!(walk.unreadable, [locked]);
+}
+
+#[test]
+fn read_keeps_a_known_id() {
+    let scanner = FilesystemScanner::new();
+    let dir = tempfile::tempdir().unwrap();
+    copy_fixture("sine-440-1s.mp3", &dir.path().join("a.mp3"));
+    let walk = scanner.walk(dir.path());
+    let id = |known| {
+        let read = scanner.read(&walk.files[0], known, &mut Covers::new());
+        read.unwrap().id
+    };
+    assert_eq!(id(Some(TrackId(77))), TrackId(77));
+    assert_eq!(id(None), TrackId(0), "a known ID uses up no new one");
+}
+
+#[test]
+fn disk_errors_are_told_apart_from_damaged_files() {
+    use std::io::{Error, ErrorKind};
+    let read_error = |kind: ErrorKind| ScanError::TagRead {
+        path: "/m/a.mp3".into(),
+        source: Error::from(kind).into(),
+    };
+    assert!(read_error(ErrorKind::NotFound).is_disk_error());
+    assert!(read_error(ErrorKind::PermissionDenied).is_disk_error());
+    assert!(!read_error(ErrorKind::UnexpectedEof).is_disk_error());
+    assert!(!ScanError::UnsupportedFormat("x".into()).is_disk_error());
 }

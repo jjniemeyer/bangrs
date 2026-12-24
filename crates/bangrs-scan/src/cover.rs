@@ -44,3 +44,8 @@ fn from_image(img: DynamicImage) -> Cover {
     let (width, height) = rgba.dimensions();
     Cover::new(width, height, rgba.into_raw())
 }
+
+/// Stub.
+pub fn fnv1a(_data: &[u8]) -> u64 {
+    0
+}
