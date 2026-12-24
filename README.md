@@ -6,14 +6,15 @@ It scans a folder of `mp3` / `flac` / `wav` / `ogg` files, lets you browse it by
 
 ## Workspace layout
 
-Four crates under `crates/`, each depending only on what's below it:
+Five crates under `crates/`, each depending only on what's below it:
 
 | Crate | Role |
 |---|---|
 | `bangrs-core` | Domain types and logic with no I/O: `Library`, `Track`, the folder/artist browser, play order, and the `ViewModel` reducer over `Event`s. |
 | `bangrs-scan` | Filesystem scanning with `walkdir` and `lofty`. `Scanner` trait with `FilesystemScanner` and `FakeScanner`. |
+| `bangrs-art` | Missing covers: downloads them from the Cover Art Archive and keeps them on disk. |
 | `bangrs-audio` | Playback: decoding with symphonia, output through cpal, and the engine loop (`run_with`) driven by `Command`s. |
-| `bangrs-ui` | The Slint GUI binary. Wires the window to the core, the scanner and the audio engine. |
+| `bangrs-ui` | The Slint GUI binary. Wires the window to the core, the scanner, the cover downloads and the audio engine. |
 
 ## Requirements
 
@@ -34,6 +35,16 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 1. Click **Pick Library** and choose a folder containing audio files.
 2. Browse by **Folders** or **Artists** on the left; the open album's tracks show on the right.
 3. Select a track and press **Play**. The album plays from there to its end. **Pause** and **Stop** work as expected.
+
+## Missing artwork
+
+Covers embedded in your files always show. For albums without one, turn on **Download missing artwork**. It is off by default, and your choice is remembered.
+
+- **What is fetched**: when you open an album without a cover, bangrs asks the [Cover Art Archive](https://coverartarchive.org/) for its front cover, at most one per second. The album needs a MusicBrainz release ID in its tags, which [MusicBrainz Picard](https://picard.musicbrainz.org/) can add.
+- **What is sent**: the release ID, and `bangrs-<version>` as the User-Agent. The archive passes the request on to the Internet Archive, which stores the pictures. Both see your IP address, as with any download.
+- **Where covers are kept**: `~/.cache/bangrs/covers` on Linux, or your system's cache folder elsewhere. Your music files are never changed.
+- **No cover appears?** The archive may not have one, and bangrs then waits 30 days before asking again. To see failed downloads, start bangrs with `RUST_LOG=warn`.
+- **Processor**: on x86-64, downloads need one from about 2014 or later (AVX2, BMI and ADX). The rest of bangrs works without it.
 
 ## Tests
 
