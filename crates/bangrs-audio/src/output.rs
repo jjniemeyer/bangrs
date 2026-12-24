@@ -3,6 +3,7 @@ use cpal::{SampleFormat, Stream};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat as NegFormat};
@@ -118,6 +119,11 @@ pub fn note_error(kind: cpal::ErrorKind, health: &StreamHealth) -> Severity {
 /// Must stay strictly greater than the refill target.
 const RING_CAPACITY: usize = 1 << 17;
 
+/// The longest `clear()` waits for the device callback to carry out a
+/// discard. Callbacks come every 5 to 45 ms; past this the stream has
+/// stalled and waiting longer won't help.
+const DISCARD_WAIT: Duration = Duration::from_millis(250);
+
 pub struct CpalOutput {
     /// Engine-thread half of the SPSC ring. The consumer half lives inside the
     /// device callback closure; there is no shared cell and therefore no lock.
@@ -131,7 +137,8 @@ pub struct CpalOutput {
     live: Arc<AtomicBool>,
     /// Set by `clear()`, serviced by the next device callback. Only the consumer
     /// half can reclaim slots, and the consumer lives in the callback — so a
-    /// producer-side `clear()` cannot drain the ring itself.
+    /// producer-side `clear()` cannot drain the ring itself. It waits for
+    /// the callback instead.
     discard: Arc<AtomicBool>,
     /// Shared with both device callbacks: failure, underruns, short reads.
     health: Arc<StreamHealth>,
@@ -307,13 +314,16 @@ pub fn collect_supported_configs() -> Result<Vec<ConfigRange>, AudioError> {
 /// Reclaim every occupied slot without delivering it. Bounded by
 /// `RING_CAPACITY`; happens only on Play/Stop, never in steady state.
 fn service_discard(consumer: &mut Consumer<f32>, discard: &AtomicBool) {
-    if discard.swap(false, Ordering::AcqRel) {
+    if discard.load(Ordering::Acquire) {
         let n = consumer.slots();
         if n > 0
             && let Ok(chunk) = consumer.read_chunk(n)
         {
             chunk.commit_all();
         }
+        // Only now: `clear()` waits for this flag, and must not return
+        // while the old samples are still in the ring.
+        discard.store(false, Ordering::Release);
     }
 }
 
@@ -404,19 +414,33 @@ impl Output for CpalOutput {
 
     fn buffered_samples(&self) -> usize {
         // Producer-side view: capacity minus free slots. Must stay cheap — it is
-        // in the refill loop's `while` condition. May briefly over-report after
-        // `clear()` until the callback services `discard`; that can only cause
-        // an under-fill on one refill iteration, and `start()` is not called
-        // until the target is actually reached.
+        // in the refill loop's `while` condition. `clear()` waits for the
+        // callback to empty the ring, so this is exact afterwards, unless
+        // the stream stalled and the wait ran out.
         RING_CAPACITY - self.producer.slots()
     }
 
     fn clear(&mut self) {
         // Go quiet first, so the callback cannot observe a half-emptied ring.
         self.live.store(false, Ordering::Release);
+        if self.producer.slots() == RING_CAPACITY {
+            return;
+        }
         // Ask the consumer (the only half that can reclaim slots) to discard
         // everything on its next callback.
         self.discard.store(true, Ordering::Release);
+        // Then wait for that callback. The engine prefills right after this
+        // returns, and a discard still pending would take the prefill too:
+        // the track would lose its start and the stream would go live on an
+        // empty ring. This is the engine thread, so a wait of one device
+        // period is fine. A dead stream has no callbacks to wait for.
+        let deadline = Instant::now() + DISCARD_WAIT;
+        while self.discard.load(Ordering::Acquire)
+            && !self.health.failed()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn start(&mut self) {
@@ -818,6 +842,7 @@ mod tests {
         assert!(!output.discard.load(Ordering::Acquire));
     }
 
+    // No callback runs here until `clear` has given up waiting for one.
     #[test]
     fn clear_empties_the_ring_at_the_next_callback() {
         let (mut output, mut consumer) = CpalOutput::ring(48_000, 2);
