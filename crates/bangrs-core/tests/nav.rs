@@ -358,14 +358,10 @@ fn started(id: u64) -> Event {
 }
 
 #[test]
-fn shows_pause_follows_the_selection() {
-    // Playing track 3, where the list started, with its row selected.
+fn shows_pause_while_playing_whatever_is_selected() {
     assert!(playing().shows_pause());
-    let moved_on = playing().apply(&started(4));
-    assert!(moved_on.shows_pause(), "the started row");
-    assert!(moved_on.navigate(Step::Select(1)).shows_pause(), "current");
     let other = playing().navigate(Step::Select(1));
-    assert!(!other.shows_pause(), "another track");
+    assert!(other.shows_pause(), "another track");
     assert!(playing().navigate(Step::Select(-1)).shows_pause());
     let unlisted = other.navigate(Step::Mode(BrowseMode::Artists));
     assert!(unlisted.shows_pause(), "the selected track isn't listed");

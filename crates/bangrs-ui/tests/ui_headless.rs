@@ -650,6 +650,7 @@ fn starting_another_album_changes_the_now_playing_cover() {
     assert_eq!(h.playing_width(), 3);
     h.click("B");
     h.click("X — b1");
+    h.event(Event::PlaybackPaused);
     h.click("Play");
     h.event(started(3));
     assert_eq!(h.playing_width(), 5);
@@ -825,13 +826,25 @@ fn the_button_reads_pause_while_playing() {
 }
 
 #[test]
-fn another_row_while_playing_reads_play_and_starts_it() {
+fn the_button_stays_pause_when_another_row_is_selected() {
     let h = Harness::new();
     h.play_vorbis();
-    assert!(h.find("Play").is_empty());
     h.click("A — v3");
-    h.click("Play");
-    assert_eq!(h.plays(), vec![25]);
+    assert!(h.find("Play").is_empty());
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
+}
+
+#[test]
+fn pause_works_after_the_highlight_is_cleared() {
+    // Ctrl+Space clears the list's highlight without a callback.
+    let h = Harness::new();
+    h.play_vorbis();
+    h.click("A — v3");
+    h.window.set_selected_row(-1);
+    assert_eq!(h.enabled("Pause"), Some(true));
+    h.click("Pause");
+    assert_eq!(h.sent(), [Command::Pause]);
 }
 
 #[test]
