@@ -4,6 +4,8 @@ A minimal desktop music player built in Rust. A learning project — the goal is
 
 It scans a folder of `mp3` / `flac` / `wav` / `ogg` files, lets you browse it by folder or artist, and plays an album through the default audio device.
 
+![The bangrs window in the dark theme: albums on the left, tracks on the right, and the player bar below](docs/window-dark.png)
+
 ## Workspace layout
 
 Five crates under `crates/`, each depending only on what's below it:
@@ -42,6 +44,8 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
    Drag the bar below them to move within the track.
 
 ## The window
+
+![The same window in the light theme](docs/window-light.png)
 
 - **Theme**: the menu at the top right has System, Light and Dark. System
   follows your desktop.
