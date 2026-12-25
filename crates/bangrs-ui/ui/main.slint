@@ -726,6 +726,7 @@ component RowList {
                             }
                             if !row-box.is-playing: Label {
                                 text: item.number;
+                                width: 100%;
                                 color: Theme.muted;
                                 horizontal-alignment: right;
                             }
@@ -1030,19 +1031,19 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                             font-size: 26px;
                             font-weight: 700;
-                            wrap: word-wrap;
+                            // On one line, so that a long title can't push the
+                            // player bar out of a small window.
+                            overflow: elide;
                         }
                         if root.album-artist != "": Label { text: root.album-artist; }
                         if root.album-details != "": Label {
                             text: root.album-details;
                             color: Theme.muted;
                         }
-                    }
-                    // Format, always on one line.
-                    if root.formats.length > 1: VerticalLayout {
-                        alignment: end;
-                        horizontal-stretch: 0;
-                        HorizontalLayout {
+                        // Format, always on one line. It goes below the text:
+                        // beside it, the smallest window has no room.
+                        if root.formats.length > 1: HorizontalLayout {
+                            alignment: start;
                             spacing: 20px;
                             for name in root.formats: RadioOption {
                                 text: name;
