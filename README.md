@@ -39,6 +39,7 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 3. Double-click a track to play it. The album plays from there to its end.
    The buttons at the bottom pause, stop, and move back and forward.
    **Previous** restarts the track after its first 3 seconds.
+   Drag the bar below them to move within the track.
 
 ## The window
 
@@ -57,6 +58,8 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 | Space | Play or pause | Play or pause |
 
 bangrs remembers the theme and the sidebar.
+
+With the focus on the bar, Left and Right move by 5%.
 
 ## Your library
 
