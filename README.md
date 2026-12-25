@@ -45,6 +45,9 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 - **Theme**: the menu at the top right has System, Light and Dark. System
   follows your desktop.
 - **Sidebar**: the first button at the top hides and shows it.
+- **Year**: shown when your files have one. An album scanned before version
+  0.5.0 has its tags read the first time you open it. **Rescan** saves the
+  years for good.
 - **Keys**, once you have clicked in a list:
 
 | Key | Tracks | Browser |
