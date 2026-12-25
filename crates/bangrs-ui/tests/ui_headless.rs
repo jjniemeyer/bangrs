@@ -1330,3 +1330,26 @@ fn unmute_after_stepping_to_zero_is_not_full_volume() {
     let level = h.window.get_volume();
     assert!((level - 0.05).abs() < 1e-4, "the last step: {level}");
 }
+
+// ----- the player bar -----
+
+#[test]
+fn the_time_is_not_a_second_behind() {
+    // 62 / 185 * 185 comes out just under 62.
+    let h = Harness::new();
+    h.window.set_duration_ms(185_000);
+    h.window.set_position_ms(62_000);
+    assert_eq!(h.find("1:02").len(), 1);
+}
+
+#[test]
+fn the_buttons_are_centered() {
+    let h = Harness::new();
+    let size = slint::LogicalSize::new(1100.0, 720.0);
+    h.window.window().set_size(size);
+    let (first, last) = (&h.find("Previous")[0], &h.find("Skip")[0]);
+    let left = first.absolute_position().x;
+    let right = last.absolute_position().x + last.size().width;
+    let off = (left + right) / 2.0 - size.width / 2.0;
+    assert!(off.abs() < 1.0, "{off} px off center");
+}
