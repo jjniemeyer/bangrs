@@ -1093,8 +1093,8 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Player bar. The two outer columns share the width equally, which
-        // keeps the buttons centered.
+        // Player bar. The two outer columns have the same minimum and share
+        // the rest equally, which keeps the buttons centered.
         Rectangle { height: 1px; background: Theme.rule; }
         Rectangle {
             background: Theme.deck;
@@ -1110,6 +1110,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     preferred-width: 0px;
                     horizontal-stretch: 10;
+                    min-width: 168px; // the mute button and the volume
                     spacing: 12px;
                     // Keeps its space when empty.
                     VerticalLayout {
@@ -1191,7 +1192,8 @@ export component MainWindow inherits Window {
                         spacing: 12px;
                         Label {
                             // Follows the thumb during a drag.
-                            text: root.clock(seek-bar.shown * root.duration-ms);
+                            text: root.clock(
+                                round(seek-bar.shown * root.duration-ms));
                             width: 48px;
                             font-size: 13px;
                             color: Theme.muted;
@@ -1217,6 +1219,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     preferred-width: 0px;
                     horizontal-stretch: 10;
+                    min-width: 168px; // the mute button and the volume
                     alignment: end;
                     spacing: 4px;
                     IconButton {
