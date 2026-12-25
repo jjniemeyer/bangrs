@@ -373,7 +373,8 @@ component ThemeMenu {
     horizontal-stretch: 0;
 
     function pick(mode: int) {
-        menu.close(); // Green reports the choice.
+        menu.close();
+        root.chosen(mode);
     }
 
     FlatButton {
@@ -394,7 +395,21 @@ component ThemeMenu {
         forward-focus: menu-keys;
 
         menu-keys := FocusScope {
-            // Green adds the keys here.
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.cursor = max(0, root.cursor - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.cursor = min(2, root.cursor + 1);
+                    return accept;
+                }
+                if (event.text == "\n" || event.text == " ") {
+                    root.pick(root.cursor);
+                    return accept;
+                }
+                return reject; // Escape closes the popup.
+            }
             Rectangle {
                 border-radius: 6px;
                 border-width: 1px;
@@ -481,7 +496,13 @@ component RowList {
                 - (row + 1) * root.row-height;
         }
     }
-    // Green adds move-to here.
+    function move-to(row: int) {
+        if (root.model.length > 0) {
+            root.cursor = max(0, min(root.model.length - 1, row));
+            if (root.select-on-move) { root.choose(root.cursor); }
+            root.reveal(root.cursor);
+        }
+    }
 
     VerticalLayout {
         if root.columns: VerticalLayout {
@@ -515,7 +536,45 @@ component RowList {
         }
         keys := FocusScope {
             vertical-stretch: 1;
-            // Green adds the keys here.
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.move-to(root.cursor - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.move-to(root.cursor + 1);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.move-to(root.cursor - root.page);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.move-to(root.cursor + root.page);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.move-to(0);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.move-to(root.model.length - 1);
+                    return accept;
+                }
+                if (event.text == "\n") {
+                    if (root.select-on-move && root.current-item >= 0) {
+                        root.activated(root.current-item);
+                    } else if (!root.select-on-move) {
+                        root.choose(root.cursor);
+                    }
+                    return accept;
+                }
+                if (event.text == " ") {
+                    root.space-pressed();
+                    return accept;
+                }
+                return reject;
+            }
             list := ListView {
                 for item[row] in root.model: row-box := Rectangle {
                     property <bool> is-current: row == root.current-item;
@@ -704,7 +763,10 @@ export component MainWindow inherits Window {
                     label: root.sidebar-hidden
                         ? "Show sidebar" : "Hide sidebar";
                     outline: Icons.sidebar;
-                    // Green adds `clicked` here.
+                    clicked => {
+                        root.sidebar-hidden = !root.sidebar-hidden;
+                        root.sidebar-toggled(root.sidebar-hidden);
+                    }
                 }
                 FlatButton {
                     text: "Pick Library";

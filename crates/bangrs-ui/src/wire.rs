@@ -3,7 +3,7 @@
 //! wiring the app runs.
 
 use crate::MainWindow;
-use crate::settings::Settings;
+use crate::settings::{Settings, Theme};
 use crate::side_effects::MainSideEffects;
 use bangrs_core::{BrowseMode, Step};
 use std::sync::Arc;
@@ -11,6 +11,8 @@ use std::sync::Arc;
 /// Wire every callback except Pick Library, which needs the picker,
 /// scanner and dispatcher, and stays in `main.rs`.
 pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
+    wire_settings(window, &fx);
+
     let f = fx.clone();
     window.on_selection_changed(move |row| f.navigate(Step::Select(row)));
 
@@ -72,4 +74,20 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
 pub fn restore_settings(window: &MainWindow, settings: &Settings) {
     window.set_theme_mode(settings.theme().index());
     window.set_sidebar_hidden(settings.hide_sidebar.is_on());
+}
+
+fn wire_settings(window: &MainWindow, fx: &Arc<MainSideEffects>) {
+    let f = fx.clone();
+    window.on_theme_chosen(move |i| {
+        if let Err(e) = f.settings.save_theme(Theme::from_index(i)) {
+            tracing::warn!("couldn't save the theme: {e}");
+        }
+    });
+
+    let f = fx.clone();
+    window.on_sidebar_toggled(move |hidden| {
+        if let Err(e) = f.settings.hide_sidebar.save(hidden) {
+            tracing::warn!("couldn't save the sidebar setting: {e}");
+        }
+    });
 }

@@ -188,7 +188,11 @@ impl Nav {
     }
 
     pub fn entry_kind(&self) -> EntryKind {
-        EntryKind::Folder
+        match (self.mode, self.path.is_empty()) {
+            (BrowseMode::Folders, _) => EntryKind::Folder,
+            (BrowseMode::Artists, true) => EntryKind::Artist,
+            (BrowseMode::Artists, false) => EntryKind::Album,
+        }
     }
 
     /// Labels of the entries at the current level.

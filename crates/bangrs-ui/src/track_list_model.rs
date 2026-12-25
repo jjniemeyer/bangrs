@@ -52,7 +52,9 @@ impl TrackListModel {
             label: label.into(),
             title: t.title.as_str().into(),
             icon: RowIcon::Blank,
-            ..RowItem::default()
+            number: t.number.map(|n| n.to_string()).unwrap_or_default().into(),
+            artist: t.artist.as_str().into(),
+            time: clock(t.duration_ms).into(),
         }
     }
 
@@ -60,6 +62,12 @@ impl TrackListModel {
     pub fn rows(&self) -> Ref<'_, Vec<TrackListRow>> {
         self.rows.borrow()
     }
+}
+
+/// Minutes and seconds, such as "3:05" or "61:05".
+fn clock(ms: u64) -> String {
+    let secs = ms / 1000;
+    format!("{}:{:02}", secs / 60, secs % 60)
 }
 
 impl Model for TrackListModel {

@@ -1,8 +1,8 @@
 //! Choices kept between runs, one small file each.
 
 use crate::artwork::Setting;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 /// Which colors the window uses. The window counts them 0, 1, 2.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,10 +29,32 @@ impl Theme {
             Self::Dark => 2,
         }
     }
+
+    /// What the file holds.
+    fn word(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
 }
 
 /// A choice kept as text. Without a path nothing is saved.
 pub struct Saved(pub Option<PathBuf>);
+
+impl Saved {
+    fn read(&self) -> Option<String> {
+        fs::read_to_string(self.0.as_ref()?).ok()
+    }
+
+    fn write(&self, text: &str) -> io::Result<()> {
+        self.0.as_ref().map_or(Ok(()), |p| {
+            p.parent().map_or(Ok(()), fs::create_dir_all)?;
+            fs::write(p, text)
+        })
+    }
+}
 
 pub struct Settings {
     pub theme: Saved,
@@ -50,11 +72,15 @@ impl Settings {
     }
 
     pub fn theme(&self) -> Theme {
-        Theme::System
+        let word = self.theme.read().unwrap_or_default();
+        [Theme::Light, Theme::Dark]
+            .into_iter()
+            .find(|t| t.word() == word.trim())
+            .unwrap_or_default()
     }
 
-    pub fn save_theme(&self, _theme: Theme) -> io::Result<()> {
-        Ok(())
+    pub fn save_theme(&self, theme: Theme) -> io::Result<()> {
+        self.theme.write(theme.word())
     }
 }
 
