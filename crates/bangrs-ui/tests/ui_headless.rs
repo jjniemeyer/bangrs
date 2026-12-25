@@ -4,7 +4,7 @@
 #![cfg(debug_assertions)]
 
 use bangrs_audio::Command;
-use bangrs_core::{AudioFormat, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
+use bangrs_core::{AudioFormat, Change, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
 use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
 use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
@@ -903,4 +903,34 @@ fn the_first_track_can_be_started_again_while_paused() {
     h.click("A — v1");
     h.click("Play");
     assert_eq!(h.plays(), vec![23]);
+}
+
+// ----- savedLibrary -----
+
+#[test]
+fn rescan_is_disabled_until_a_library_is_open() {
+    let h = Harness::new();
+    assert_eq!(h.enabled("Rescan"), Some(false));
+    h.load_shelf();
+    assert_eq!(h.enabled("Rescan"), Some(true));
+}
+
+#[test]
+fn an_update_keeps_the_highlight_on_the_playing_track() {
+    let h = Harness::new();
+    h.play_vorbis();
+    let rows = h.rows();
+    let new = at(31, "Q", "Q", "q1", 1);
+    let tracks = [new].into_iter().chain(two_formats()).collect();
+    let change = Change {
+        added: 1,
+        ..Change::default()
+    };
+    h.fx.update_library("/m".into(), tracks, 0, change);
+    assert_eq!(h.entries(), ["Q", "X"]);
+    assert_eq!(h.window.get_entry_row(), 1, "X is still open");
+    assert_eq!(h.rows(), rows);
+    assert_eq!(h.window.get_selected_row(), 0);
+    assert_eq!(h.window.get_status(), "6 tracks (1 new)");
+    assert!(h.fx.vm.lock().unwrap().is_playing);
 }

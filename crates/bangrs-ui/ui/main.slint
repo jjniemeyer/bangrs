@@ -34,7 +34,11 @@ export component MainWindow inherits Window {
     in-out property <[string]> formats: [];
     in-out property <string> format: "";
 
+    // Whether a library is open, so Rescan has something to read.
+    in-out property <bool> has-library: false;
+
     callback pick-library();
+    callback rescan();
     callback play-clicked();
     callback pause-clicked();
     callback stop-clicked();
@@ -51,6 +55,11 @@ export component MainWindow inherits Window {
     VerticalBox {
         HorizontalBox {
             Button { text: "Pick Library"; clicked => { root.pick-library(); } }
+            Button {
+                text: "Rescan";
+                enabled: root.has-library;
+                clicked => { root.rescan(); }
+            }
             Button {
                 text: "Previous";
                 enabled: root.can-skip;

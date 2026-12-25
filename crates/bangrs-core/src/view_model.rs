@@ -5,7 +5,7 @@ use crate::library::{Library, Track, TrackId, TrackRow};
 use crate::nav::{Catalog, Nav, Step};
 use crate::play_order::{ListTally, Tally, played_before, upcoming_after};
 use crate::release::ReleaseId;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ pub struct ViewModel {
     pub fetched: Arc<HashMap<ReleaseId, Cover>>,
     /// The loaded library.
     pub library: Arc<Library>,
+    /// The loaded library's folder. `None` until one is open.
+    pub root: Option<Utf8PathBuf>,
 }
 
 impl ViewModel {
@@ -225,6 +227,7 @@ impl ViewModel {
         ViewModel {
             tracks: catalog.rows_of(&nav.shown(&catalog)),
             error_banner: None,
+            root: Some(root.to_path_buf()),
             catalog,
             nav,
             library: lib,
@@ -261,11 +264,87 @@ pub fn scan_summary(loaded: usize, skipped: usize) -> String {
     }
 }
 
+/// What an update did to the library.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Change {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+}
+
+impl Change {
+    /// The effect of reading one file. Covers aren't compared: a picture
+    /// read again is a new `Cover`, even if it looks the same.
+    pub fn of(old: Option<&Track>, new: Option<&Track>) -> Self {
+        let bare = |t: &Track| Track {
+            cover: None,
+            ..t.clone()
+        };
+        match (old, new) {
+            (None, Some(_)) => Self {
+                added: 1,
+                ..Self::default()
+            },
+            (Some(a), Some(b)) if bare(a) != bare(b) => Self {
+                updated: 1,
+                ..Self::default()
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
+impl std::ops::Add for Change {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            added: self.added + other.added,
+            updated: self.updated + other.updated,
+            removed: self.removed + other.removed,
+        }
+    }
+}
+
+/// The status line after an update, such as
+/// `"2003 tracks (6 new, 1 removed)"`.
+pub fn update_summary(loaded: usize, skipped: usize, c: Change) -> String {
+    let parts: Vec<String> = [
+        (c.added, "new"),
+        (c.updated, "changed"),
+        (c.removed, "removed"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let summary = scan_summary(loaded, skipped);
+    match parts.is_empty() {
+        true => summary,
+        false => format!("{summary} ({})", parts.join(", ")),
+    }
+}
+
+impl ViewModel {
+    /// The same library after a check or a rescan. The browser stays where
+    /// it is, and playback and the banner are left alone.
+    pub fn update_library(self, lib: Arc<Library>, root: &Utf8Path) -> Self {
+        let catalog = Arc::new(Catalog::new(lib.tracks(), root));
+        let nav = self.nav.clone().moved(&self.catalog, &catalog);
+        ViewModel {
+            tracks: catalog.rows_of(&nav.shown(&catalog)),
+            root: Some(root.to_path_buf()),
+            catalog,
+            nav,
+            library: lib,
+            ..self
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{Track, TrackId};
-    use camino::Utf8PathBuf;
     use std::time::Duration;
 
     fn sample_track(id: u64) -> Track {

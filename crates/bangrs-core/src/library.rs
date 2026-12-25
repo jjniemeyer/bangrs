@@ -53,6 +53,22 @@ impl AudioFormat {
     }
 }
 
+impl AudioFormat {
+    /// The format with this label.
+    pub fn from_label(label: &str) -> Option<Self> {
+        [
+            Self::MP3,
+            Self::VORBIS,
+            Self::OPUS,
+            Self::FLAC,
+            Self::WAV,
+            Self::OTHER,
+        ]
+        .into_iter()
+        .find(|f| f.label() == label)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackRow {
     pub id: TrackId,

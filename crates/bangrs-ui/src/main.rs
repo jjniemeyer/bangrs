@@ -1,12 +1,14 @@
 use bangrs_art::{ArchiveSource, CoverWorker, DiskCache, GAP};
 use bangrs_core::{Library, ViewModel};
-use bangrs_scan::{FilesystemScanner, Scanner};
+use bangrs_scan::{FilesystemScanner, Scanner, Store};
 use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
-use bangrs_ui::{MainWindow, PickState, bind, on_pick_library, wire_window};
+use bangrs_ui::{
+    LibraryWork, MainWindow, PickState, bind, on_pick_library, open_last, rescan, wire_window,
+};
 use slint::ComponentHandle;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
@@ -28,11 +30,15 @@ fn main() -> anyhow::Result<()> {
         Arc::new(Mutex::new(None));
 
     let picker: Arc<dyn FolderPicker> = Arc::new(RfdPicker);
-    let scanner: Arc<dyn Scanner + Send + Sync> = Arc::new(FilesystemScanner::new());
+    let scanner: Arc<dyn Scanner> = Arc::new(FilesystemScanner::new());
     let dispatcher: Arc<dyn Dispatcher> = Arc::new(SlintDispatcher);
     let pick_state = Arc::new(PickState::new());
 
     let dirs = directories::ProjectDirs::from("", "", "bangrs");
+    let store = Store {
+        cache: dirs.as_ref().map(|d| d.cache_dir().to_path_buf()),
+        last: dirs.as_ref().map(|d| d.config_dir().join("last-library")),
+    };
     let covers = dirs.as_ref().map(|d| d.cache_dir().join("covers"));
     let setting = Setting(dirs.map(|d| d.config_dir().join("download-artwork")));
     let online = Arc::new(AtomicBool::new(setting.is_on()));
@@ -65,22 +71,25 @@ fn main() -> anyhow::Result<()> {
     let deliver = deliver_to(Arc::downgrade(&main_fx), dispatcher.clone());
     thread::spawn(move || worker.run(asked, deliver));
 
-    {
-        let picker = picker.clone();
-        let scanner = scanner.clone();
-        let dispatcher = dispatcher.clone();
-        let pick_state = pick_state.clone();
-        let side_effects = side_effects.clone();
-        window.on_pick_library(move || {
-            on_pick_library(
-                picker.clone(),
-                scanner.clone(),
-                dispatcher.clone(),
-                pick_state.clone(),
-                side_effects.clone(),
-            );
-        });
-    }
+    let work = LibraryWork {
+        scanner,
+        store: Arc::new(store),
+        dispatcher,
+        pick_state,
+        side_effects,
+    };
+    let w = work.clone();
+    window.on_pick_library(move || on_pick_library(picker.clone(), w.clone()));
+
+    let (w, vm_rescan) = (work.clone(), vm.clone());
+    window.on_rescan(move || {
+        let vm = vm_rescan.lock().unwrap().clone();
+        if let Some(root) = vm.root {
+            rescan(w.clone(), root.into(), vm.library);
+        }
+    });
+    // Runs once the event loop does, so nothing it sends can be lost.
+    slint::Timer::single_shot(Duration::ZERO, move || open_last(work));
 
     let timer = slint::Timer::default();
     {
