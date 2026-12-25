@@ -12,6 +12,6 @@ pub use engine::{
     run_with,
 };
 pub use error::{AudioError, HandleError};
-pub use output::{CpalOutput, FakeOutput, Output, StreamHealth};
+pub use output::{CpalOutput, FakeOutput, Output, StreamHealth, Volume};
 
 pub use bangrs_core::Event;

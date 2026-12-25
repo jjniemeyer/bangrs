@@ -1,4 +1,5 @@
 use bangrs_art::{ArchiveSource, CoverWorker, DiskCache, GAP};
+use bangrs_audio::Volume;
 use bangrs_core::{Library, ViewModel};
 use bangrs_scan::{FilesystemScanner, Scanner, Store, read_year};
 use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
@@ -25,9 +26,11 @@ fn main() -> anyhow::Result<()> {
     window.set_tracks(slint::ModelRc::from(bangrs_ui::TrackListModel::new()));
 
     let vm: Arc<Mutex<ViewModel>> = Arc::new(Mutex::new(ViewModel::default()));
+    let volume = Volume::default();
     let link: Arc<Mutex<EngineLink>> = Arc::new(Mutex::new(spawn_engine(
         Arc::new(Library::new(Vec::new())),
         Vec::new(),
+        volume.clone(),
     )));
     let handlers: Arc<Mutex<Option<(SelectionHandler, ActivationHandler)>>> =
         Arc::new(Mutex::new(None));
@@ -64,6 +67,7 @@ fn main() -> anyhow::Result<()> {
         },
         settings,
         years,
+        volume,
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
     wire_window(&window, main_fx.clone());

@@ -59,6 +59,7 @@ impl Saved {
 pub struct Settings {
     pub theme: Saved,
     pub hide_sidebar: Setting,
+    pub volume: Saved,
 }
 
 impl Settings {
@@ -68,6 +69,7 @@ impl Settings {
         Self {
             theme: Saved(file("theme")),
             hide_sidebar: Setting(file("hide-sidebar")),
+            volume: Saved(file("volume")),
         }
     }
 
@@ -82,6 +84,16 @@ impl Settings {
     pub fn save_theme(&self, theme: Theme) -> io::Result<()> {
         self.theme.write(theme.word())
     }
+
+    /// The saved level, or full.
+    pub fn volume(&self) -> f32 {
+        1.0
+    }
+
+    /// Silence isn't saved, so bangrs never starts silent.
+    pub fn save_volume(&self, _level: f32) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -94,5 +106,17 @@ mod tests {
         std::fs::write(dir.path().join("theme"), "purple").unwrap();
         let settings = Settings::new(Some(dir.path()));
         assert_eq!(settings.theme(), Theme::System);
+    }
+
+    #[test]
+    fn a_muted_level_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::new(Some(dir.path()));
+        assert_eq!(settings.volume(), 1.0, "full at first");
+        settings.save_volume(0.4).unwrap();
+        settings.save_volume(0.0).unwrap();
+        assert_eq!(settings.volume(), 0.4);
+        std::fs::write(dir.path().join("volume"), "0").unwrap();
+        assert_eq!(settings.volume(), 1.0, "never silent at launch");
     }
 }

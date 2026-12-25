@@ -1,7 +1,7 @@
 use crate::command::Command;
 use crate::error::AudioError;
 use crate::negotiate::{ConfigRange, SampleFormat, negotiate_config};
-use crate::output::{CpalOutput, Output, collect_supported_configs};
+use crate::output::{CpalOutput, Output, Volume, collect_supported_configs};
 use bangrs_core::{Event, Library, Track, TrackId};
 use crossbeam_channel::Sender;
 use std::collections::VecDeque;
@@ -30,7 +30,10 @@ pub trait AudioEngine: Send {
     );
 }
 
-pub struct CpalEngine;
+#[derive(Default)]
+pub struct CpalEngine {
+    pub volume: Volume,
+}
 
 struct ActiveTrack {
     id: TrackId,
@@ -214,7 +217,11 @@ impl AudioEngine for CpalEngine {
         tx: Sender<Event>,
         position: Arc<AtomicU64>,
     ) {
-        run_with(CpalDevice::default(), library, rx, tx, position);
+        let device = CpalDevice {
+            stream: None,
+            volume: self.volume,
+        };
+        run_with(device, library, rx, tx, position);
     }
 }
 
@@ -234,16 +241,14 @@ pub trait Device {
 #[derive(Default)]
 pub struct CpalDevice {
     stream: Option<cpal::Stream>,
+    volume: Volume,
 }
 
 impl Device for CpalDevice {
     type Out = CpalOutput;
     fn open(&mut self, rate_hz: Option<u32>) -> Result<CpalOutput, AudioError> {
         self.stream = None;
-        let (output, stream) = match rate_hz {
-            Some(rate) => CpalOutput::with_sample_rate(rate),
-            None => CpalOutput::new(),
-        }?;
+        let (output, stream) = CpalOutput::new(rate_hz, &self.volume)?;
         self.stream = Some(stream);
         Ok(output)
     }

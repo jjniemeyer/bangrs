@@ -1,6 +1,7 @@
 //! The saved setting, and how the worker ends. No window is needed.
 
 use bangrs_art::{CoverSource, CoverWorker, DiskCache, FetchError};
+use bangrs_audio::Volume;
 use bangrs_core::{ReleaseId, ViewModel};
 use bangrs_ui::PlayerHandle;
 use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
@@ -55,6 +56,7 @@ fn dropping_the_side_effects_ends_the_worker() {
         },
         settings: Settings::new(None),
         years: mpsc::channel().0,
+        volume: Volume::default(),
     });
     let worker = CoverWorker {
         cache: DiskCache::new(None),

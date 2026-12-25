@@ -810,6 +810,11 @@ export component MainWindow inherits Window {
     in-out property <string> album-artist: "";
     in-out property <string> album-details: "";
 
+    in-out property <float> volume: 1.0;
+    in-out property <float> heard-volume: 1.0; // the last level above 0
+    callback volume-edited(float);   // while dragging, and for mute
+    callback volume-released(float); // saved
+
     callback pick-library();
     callback rescan();
     callback play-clicked();

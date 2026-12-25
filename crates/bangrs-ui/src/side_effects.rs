@@ -9,7 +9,7 @@
 use crate::PlayerHandle;
 use crate::artwork::Artwork;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
-use bangrs_audio::Event;
+use bangrs_audio::{Event, Volume};
 use bangrs_core::{
     Change, Cover, EntryKind, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary,
     update_summary,
@@ -50,7 +50,7 @@ pub struct EngineLink {
     pub track_ids: Vec<TrackId>,
 }
 
-pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLink {
+pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>, volume: Volume) -> EngineLink {
     use bangrs_audio::{AudioEngine, CpalEngine};
 
     let (cmd_tx, cmd_rx) = mpsc::sync_channel(32);
@@ -60,7 +60,7 @@ pub fn spawn_engine(library: Arc<Library>, track_ids: Vec<TrackId>) -> EngineLin
     let pos_audio = position.clone();
     let lib_audio = library.clone();
     thread::spawn(move || {
-        CpalEngine.run(lib_audio, cmd_rx, ev_tx, pos_audio);
+        CpalEngine { volume }.run(lib_audio, cmd_rx, ev_tx, pos_audio);
     });
 
     let handle = PlayerHandle::new(cmd_tx, position);
@@ -106,6 +106,8 @@ pub struct MainSideEffects {
     pub covers: Mutex<WindowCovers>,
     pub artwork: Artwork,
     pub settings: crate::settings::Settings,
+    /// Shared with the sound card callback.
+    pub volume: Volume,
     /// Albums whose years are missing go to the thread in `years.rs`.
     pub years: mpsc::Sender<Vec<(TrackId, Utf8PathBuf)>>,
 }

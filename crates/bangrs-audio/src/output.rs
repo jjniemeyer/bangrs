@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, Stream, SupportedBufferSize};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::error::AudioError;
@@ -146,6 +146,26 @@ pub fn period_for(rate_hz: u32, supported: &SupportedBufferSize) -> BufferSize {
     }
 }
 
+/// The volume, shared by the window and the sound card callback.
+#[derive(Debug, Clone)]
+pub struct Volume(Arc<AtomicU32>);
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(1.0f32.to_bits())))
+    }
+}
+
+impl Volume {
+    /// `level` is the slider, from 0 to 1.
+    pub fn set(&self, _level: f32) {}
+
+    /// What samples are multiplied by.
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
 pub struct CpalOutput {
     /// Engine-thread half of the SPSC ring. The consumer half lives inside the
     /// device callback closure; there is no shared cell and therefore no lock.
@@ -167,17 +187,11 @@ pub struct CpalOutput {
 }
 
 impl CpalOutput {
-    /// Open the default output device. Returns the output handle and the
-    /// underlying cpal `Stream`, which the caller must keep alive for the
-    /// duration of playback (stream lives on the audio thread; not `Send`).
-    pub fn new() -> Result<(Self, Stream), AudioError> {
-        Self::open(None, None)
-    }
-
-    /// Open the default output device with a specific sample rate, overriding
-    /// the device default. Format and channels come from `default_output_config`.
-    pub fn with_sample_rate(rate_hz: u32) -> Result<(Self, Stream), AudioError> {
-        Self::open(Some(rate_hz), None)
+    /// Open the default output device, at `rate_hz` or its own default.
+    /// The caller must keep the `Stream` alive while it plays. It lives on
+    /// the audio thread and is not `Send`.
+    pub fn new(rate_hz: Option<u32>, volume: &Volume) -> Result<(Self, Stream), AudioError> {
+        Self::open(rate_hz, None, volume)
     }
 
     /// `format_override` picks the sample format the stream is built
@@ -187,6 +201,7 @@ impl CpalOutput {
     fn open(
         rate_override_hz: Option<u32>,
         format_override: Option<SampleFormat>,
+        volume: &Volume,
     ) -> Result<(Self, Stream), AudioError> {
         let host = cpal::default_host();
         let device = host
@@ -216,12 +231,12 @@ impl CpalOutput {
 
         // A device may refuse the period it said it supports. Its own
         // default is better than no sound.
-        let (output, stream) = Self::build(&device, sized, sample_format)
+        let (output, stream) = Self::build(&device, sized, sample_format, volume)
             .or_else(|e| match sized.buffer_size {
                 BufferSize::Default => Err(e),
                 asked => {
                     tracing::warn!("no stream with {asked:?}, using the device default: {e}");
-                    Self::build(&device, config, sample_format)
+                    Self::build(&device, config, sample_format, volume)
                 }
             })
             .map_err(|e| AudioError::Output(e.to_string()))?;
@@ -243,6 +258,7 @@ impl CpalOutput {
         device: &cpal::Device,
         config: cpal::StreamConfig,
         sample_format: SampleFormat,
+        _volume: &Volume,
     ) -> Result<(Self, Stream), cpal::Error> {
         // `Consumer` is not `Clone`: it moves into whichever match arm is
         // taken.
@@ -408,7 +424,7 @@ fn drain_into_convert<T: Copy>(
     discard: &AtomicBool,
     short_reads: &AtomicU64,
     out: &mut [T],
-    conv: fn(f32) -> T,
+    mut conv: impl FnMut(f32) -> T,
 ) {
     service_discard(consumer, discard);
     if !live.load(Ordering::Acquire) {
@@ -441,6 +457,28 @@ fn drain_into_convert<T: Copy>(
     if starved {
         short_reads.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Moves to a new gain a little per sample, so a change doesn't click.
+#[allow(dead_code)] // until `build` uses it
+struct Fader {
+    now: f32,
+}
+
+#[allow(dead_code)]
+impl Fader {
+    fn next(&mut self, sample: f32, _target: f32) -> f32 {
+        sample
+    }
+
+    /// Fade a whole buffer, for a device that takes `f32`.
+    fn apply(&mut self, _data: &mut [f32], _target: f32) {}
+}
+
+/// `conv`, with the fader applied first.
+#[allow(dead_code)]
+fn faded<T>(fader: &mut Fader, target: f32, conv: fn(f32) -> T) -> impl FnMut(f32) -> T {
+    move |s| conv(fader.next(s, target))
 }
 
 fn f32_to_i16(s: f32) -> i16 {
@@ -919,7 +957,7 @@ mod tests {
     /// Play a quarter second of a quiet 300 Hz tone through the default
     /// device in `format`, and check that the device took all of it.
     fn plays_on_the_default_device(format: SampleFormat) {
-        let (mut output, _stream) = match CpalOutput::open(None, Some(format)) {
+        let (mut output, _stream) = match CpalOutput::open(None, Some(format), &Volume::default()) {
             Ok(opened) => opened,
             Err(e) => {
                 eprintln!("skipped: the default device won't open as {format:?}: {e}");
@@ -1058,5 +1096,76 @@ mod tests {
             Severity::Recovered
         );
         assert!(health.failed(), "an underrun doesn't revive a dead stream");
+    }
+
+    // ----- volume -----
+
+    #[test]
+    fn full_volume_leaves_samples_unchanged() {
+        let mut fader = Fader { now: 1.0 };
+        let mut data = ramp(8);
+        fader.apply(&mut data, Volume::default().gain());
+        assert_eq!(data, ramp(8));
+    }
+
+    #[test]
+    fn a_new_level_fades_in() {
+        let mut fader = Fader { now: 1.0 };
+        let mut data = [1.0f32; 10_000];
+        fader.apply(&mut data, 0.5);
+        assert!(data[0] > 0.99, "no jump at the start: {}", data[0]);
+        assert!(data.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!(data[9_999], 0.5);
+    }
+
+    #[test]
+    fn half_way_is_an_eighth() {
+        let volume = Volume::default();
+        let gains = [0.0, 0.5, 1.0, 7.0].map(|level| {
+            volume.set(level);
+            volume.gain()
+        });
+        assert_eq!(gains, [0.0, 0.125, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn zero_ends_in_silence() {
+        let mut fader = Fader { now: 1.0 };
+        let mut data = [1.0f32; 10_000];
+        fader.apply(&mut data, 0.0);
+        assert_eq!(data[9_999], 0.0);
+    }
+
+    #[test]
+    fn volume_applies_to_every_sample_format() {
+        let mut rig = Rig::new();
+        let mut fader = Fader { now: 0.5 };
+        rig.push(&[1.0; 8]);
+
+        let mut signed = [0i16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut signed,
+            faded(&mut fader, 0.5, f32_to_i16),
+        );
+        assert_eq!(signed, [f32_to_i16(0.5); 4]);
+
+        let mut unsigned = [0u16; 4];
+        drain_into_convert(
+            &mut rig.consumer,
+            &rig.live,
+            &rig.discard,
+            &rig.short_reads,
+            &mut unsigned,
+            faded(&mut fader, 0.5, f32_to_u16),
+        );
+        assert_eq!(unsigned, [f32_to_u16(0.5); 4]);
+
+        let mut float = [1.0f32; 4];
+        fader.apply(&mut float, 0.5);
+        assert_eq!(float, [0.5; 4]);
     }
 }

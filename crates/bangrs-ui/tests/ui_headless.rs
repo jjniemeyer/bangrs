@@ -3,7 +3,7 @@
 //! debug info `build.rs` turns on for debug builds.
 #![cfg(debug_assertions)]
 
-use bangrs_audio::Command;
+use bangrs_audio::{Command, Volume};
 use bangrs_core::{AudioFormat, Change, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
 use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
@@ -133,6 +133,7 @@ impl Harness {
             },
             settings: Settings::new(dir),
             years: years_tx,
+            volume: Volume::default(),
         });
         wire_window(&window, fx.clone());
         restore_settings(&window, &fx.settings);
@@ -1281,4 +1282,51 @@ fn releasing_the_bar_sends_a_seek() {
     };
     assert!((480..=520).contains(&to.as_millis()), "sought {to:?}");
     assert_eq!(h.window.get_position_ms() as u128, to.as_millis());
+}
+
+// ----- playerUI D -----
+
+impl Harness {
+    /// Start with the slider at `level`.
+    fn at_volume(level: f32) -> Self {
+        let h = Harness::new();
+        h.window.set_volume(level);
+        h.window.set_heard_volume(level);
+        h
+    }
+
+    fn gain(&self) -> f32 {
+        self.fx.volume.gain()
+    }
+}
+
+#[test]
+fn mute_and_unmute_return_to_the_last_level() {
+    let h = Harness::at_volume(0.6);
+    h.click("Mute");
+    assert_eq!((h.window.get_volume(), h.gain()), (0.0, 0.0));
+    h.click("Unmute");
+    assert_eq!(h.window.get_volume(), 0.6);
+    assert!((h.gain() - 0.216).abs() < 1e-4, "0.6 cubed: {}", h.gain());
+}
+
+#[test]
+fn unmute_after_dragging_to_zero_is_not_full_volume() {
+    let h = Harness::at_volume(0.6);
+    h.drag("Volume", 0.5, 0.0);
+    assert_eq!(h.window.get_volume(), 0.0);
+    h.click("Unmute");
+    assert_eq!(h.window.get_volume(), 0.6, "the level before the drag");
+}
+
+#[test]
+fn unmute_after_stepping_to_zero_is_not_full_volume() {
+    let h = Harness::at_volume(0.1);
+    let step_down = || h.find("Volume")[0].invoke_accessible_decrement_action();
+    step_down();
+    step_down();
+    assert_eq!(h.window.get_volume(), 0.0, "exactly 0, not nearly");
+    h.click("Unmute");
+    let level = h.window.get_volume();
+    assert!((level - 0.05).abs() < 1e-4, "the last step: {level}");
 }
