@@ -40,6 +40,7 @@ fn t(
         format,
         cover: None,
         release: None,
+        year: None,
     }
 }
 
@@ -414,4 +415,76 @@ fn tracks_in_root_and_outside_it_sit_in_root() {
     let tree = folder_tree(&[inside.clone(), outside.clone()], root());
     assert!(tree.children.is_empty());
     assert_eq!(tree.tracks[&MP3], vec![inside.id, outside.id]);
+}
+
+// ----- the heading -----
+
+use bangrs_core::Heading;
+use bangrs_core::browse::heading;
+use std::collections::HashMap;
+
+/// Track `n` in `/m/Folder`, on `album`, by `artist`, `secs` long.
+fn h(n: u32, artist: &str, album: &str, secs: u64) -> Track {
+    Track {
+        duration: Duration::from_secs(secs),
+        ..t("Folder", MP3, artist, album, None, n)
+    }
+}
+
+fn head(tracks: &[Track]) -> Heading {
+    let listed: Vec<&Track> = tracks.iter().collect();
+    heading(&listed, &HashMap::new()).expect("a heading")
+}
+
+#[test]
+fn the_heading_uses_the_shared_album_tag() {
+    let got = head(&[h(1, "A", "X", 100), h(2, "A", "X", 90)]);
+    let want = Heading {
+        title: "X".into(),
+        artist: "A".into(),
+        details: "2 tracks · 3 min".into(),
+    };
+    assert_eq!(got, want);
+    assert_eq!(heading(&[], &HashMap::new()), None);
+}
+
+#[test]
+fn the_heading_falls_back_to_the_folder_name() {
+    let got = head(&[h(1, "A", "X", 60), h(2, "A", "Y", 60)]);
+    assert_eq!(got.title, "Folder");
+}
+
+#[test]
+fn mixed_artists_read_various_artists() {
+    let got = head(&[h(1, "A", "X", 60), h(2, "B", "X", 60)]);
+    assert_eq!(got.artist, "Various Artists");
+}
+
+#[test]
+fn the_year_shows_only_when_all_tracks_agree() {
+    let with = |years: [Option<u16>; 2]| {
+        let tracks: Vec<Track> = years
+            .into_iter()
+            .zip(1..)
+            .map(|(year, n)| Track {
+                year,
+                ..h(n, "A", "X", 60)
+            })
+            .collect();
+        head(&tracks).details
+    };
+    assert_eq!(with([Some(1964), Some(1964)]), "1964 · 2 tracks · 2 min");
+    assert_eq!(with([Some(1964), Some(1965)]), "2 tracks · 2 min");
+    assert_eq!(with([Some(1964), None]), "2 tracks · 2 min");
+}
+
+#[test]
+fn an_hour_or_more_shows_hours() {
+    let got = head(&[h(1, "A", "X", 3600), h(2, "A", "X", 720)]);
+    assert_eq!(got.details, "2 tracks · 1 h 12 min");
+}
+
+#[test]
+fn one_track_is_not_plural() {
+    assert_eq!(head(&[h(1, "A", "X", 5)]).details, "1 track · 1 min");
 }

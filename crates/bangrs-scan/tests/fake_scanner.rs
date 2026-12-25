@@ -10,6 +10,7 @@ fn sample(id: u64) -> Track {
         path: Utf8PathBuf::from(format!("/tmp/{id}.wav")),
         cover: None,
         release: None,
+        year: None,
         title: "t".into(),
         artist: None,
         album: None,

@@ -1,11 +1,12 @@
 use crate::cover::{Covers, cover_of};
 use crate::error::ScanError;
 use bangrs_core::{AudioFormat, ReleaseId, Track, TrackId};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
+use lofty::config::ParseOptions;
 use lofty::file::AudioFile;
 use lofty::file::{FileType, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
-use lofty::tag::{Accessor, ItemKey};
+use lofty::tag::{Accessor, ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,7 +131,41 @@ fn probe(
         release: tag
             .and_then(|t| t.get_string(ItemKey::MusicBrainzReleaseId))
             .and_then(ReleaseId::parse),
+        year: tag.and_then(year_of),
     })
+}
+
+/// The year an album first came out, else the year of this release.
+/// Dates look like "1964" or "1964-01-13".
+fn year_of(tag: &Tag) -> Option<u16> {
+    [
+        ItemKey::OriginalReleaseDate,
+        ItemKey::RecordingDate,
+        ItemKey::Year,
+    ]
+    .into_iter()
+    .filter_map(|key| tag.get_string(key))
+    .filter_map(|date| date.trim().get(..4)?.parse().ok())
+    .find(|year| *year > 0)
+}
+
+/// Only the year of one file. `None` if it has none or can't be read.
+/// The length and the cover are skipped, so an OGG isn't read to its end.
+pub fn read_year(path: &Utf8Path) -> Option<u16> {
+    let tags_only = ParseOptions::new()
+        .read_properties(false)
+        .read_cover_art(false);
+    let tagged = Probe::open(path)
+        .ok()?
+        .options(tags_only)
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .and_then(year_of)
 }
 
 /// The format of a file as lofty detected it from its content. An `.ogg`

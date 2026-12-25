@@ -1,6 +1,6 @@
 use bangrs_core::{AudioFormat, Track, TrackId};
 use bangrs_scan::cover::Covers;
-use bangrs_scan::{FilesystemScanner, ScanError, Scanner, format_of};
+use bangrs_scan::{FilesystemScanner, ScanError, Scanner, format_of, read_year};
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
@@ -320,4 +320,26 @@ fn disk_errors_are_told_apart_from_damaged_files() {
     assert!(read_error(ErrorKind::PermissionDenied).is_disk_error());
     assert!(!read_error(ErrorKind::UnexpectedEof).is_disk_error());
     assert!(!ScanError::UnsupportedFormat("x".into()).is_disk_error());
+}
+
+#[test]
+fn the_original_date_comes_before_the_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sine.mp3");
+    copy_fixture("sine-440-1s.mp3", &path);
+    let utf8 = camino::Utf8Path::from_path(&path).unwrap();
+    let write = |key, date: &str| {
+        let mut tagged = lofty::read_from_path(&path).unwrap();
+        tagged
+            .primary_tag_mut()
+            .unwrap()
+            .insert_text(key, date.into());
+        tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+    };
+    assert_eq!(read_year(utf8), None);
+    write(ItemKey::RecordingDate, "1994-05-02");
+    assert_eq!(read_year(utf8), Some(1994));
+    write(ItemKey::OriginalReleaseDate, "1964");
+    assert_eq!(read_year(utf8), Some(1964));
+    assert_eq!(only_track(dir.path()).year, Some(1964));
 }

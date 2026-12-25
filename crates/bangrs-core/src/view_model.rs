@@ -1,4 +1,4 @@
-use crate::browse::{Formats, choose};
+use crate::browse::{Formats, Heading, choose, heading};
 use crate::cover::Cover;
 use crate::event::Event;
 use crate::library::{Library, Track, TrackId, TrackRow};
@@ -45,6 +45,38 @@ pub struct ViewModel {
     pub library: Arc<Library>,
     /// The loaded library's folder. `None` until one is open.
     pub root: Option<Utf8PathBuf>,
+    /// The playing track, for the player bar.
+    pub now: Option<NowPlaying>,
+    /// The library the last list was started from.
+    pub list_library: Arc<Library>,
+    /// Years read after the scan. A track in here has been read, even if
+    /// it had no year. Shared, because the timer clones the view model.
+    pub years: Arc<HashMap<TrackId, Option<u16>>>,
+}
+
+/// The playing track, as the player bar shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NowPlaying {
+    pub id: TrackId,
+    pub title: String,
+    /// "Artist — Album", or whichever is known.
+    pub subtitle: String,
+    pub duration_ms: u64,
+}
+
+impl From<&Track> for NowPlaying {
+    fn from(t: &Track) -> Self {
+        let parts: Vec<&str> = [&t.artist, &t.album]
+            .into_iter()
+            .filter_map(|p| p.as_deref())
+            .collect();
+        Self {
+            id: t.id,
+            title: t.title.clone(),
+            subtitle: parts.join(" — "),
+            duration_ms: t.duration.as_millis() as u64,
+        }
+    }
 }
 
 impl ViewModel {
@@ -54,6 +86,7 @@ impl ViewModel {
                 self.is_playing = true;
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
+                self.now = self.now_from(*track_id);
                 self.error_banner = None;
                 // The highlight follows playback. A list from a replaced
                 // library has no row to move it to.
@@ -105,7 +138,7 @@ impl ViewModel {
             Some(Tally::Over(Some(banner))) => self.error_banner = Some(banner),
             _ => {}
         }
-        self
+        self.keep_now()
     }
     /// The UI sent `Command::PlayList { tracks, start }` with the shown
     /// tracks.
@@ -113,6 +146,7 @@ impl ViewModel {
         Self {
             list_cover: self.shown_cover(),
             list_release: self.wanted_cover(),
+            list_library: self.library.clone(),
             list: ListTally::new(tracks, start),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
@@ -209,6 +243,7 @@ impl ViewModel {
     }
     /// The UI sent `Command::SetList` whose `after` is `upcoming`.
     pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {
+        self.list_library = self.library.clone();
         self.list = match (self.list.take(), self.current_track) {
             (Some(t), Some(current)) => Some(t.set_upcoming(upcoming, current)),
             (list, _) => list,
@@ -255,6 +290,56 @@ impl ViewModel {
     }
 }
 
+impl ViewModel {
+    fn now_from(&self, id: TrackId) -> Option<NowPlaying> {
+        self.list_library
+            .get(id)
+            .or_else(|| self.library.get(id))
+            .map(NowPlaying::from)
+    }
+
+    /// Between two tracks the list is still going, so the text stays.
+    fn keep_now(mut self) -> Self {
+        let going = self.current_track.is_some() || self.list.is_some();
+        self.now = self.now.take().filter(|_| going);
+        self
+    }
+
+    /// The playing track's row in the track list, or -1.
+    pub fn playing_row(&self) -> i32 {
+        self.now
+            .as_ref()
+            .and_then(|n| self.tracks.iter().position(|r| r.id == n.id))
+            .map_or(-1, |i| i as i32)
+    }
+
+    /// The heading for the listed tracks.
+    pub fn heading(&self) -> Option<Heading> {
+        let listed: Vec<&Track> = self
+            .tracks
+            .iter()
+            .filter_map(|r| self.library.get(r.id))
+            .collect();
+        heading(&listed, &self.years)
+    }
+
+    /// The listed tracks whose year nobody has looked for yet.
+    pub fn wanted_years(&self) -> Vec<(TrackId, Utf8PathBuf)> {
+        self.tracks
+            .iter()
+            .filter_map(|r| self.library.get(r.id))
+            .filter(|t| t.year.is_none() && !self.years.contains_key(&t.id))
+            .map(|t| (t.id, t.path.clone()))
+            .collect()
+    }
+
+    pub fn add_years(self, found: HashMap<TrackId, Option<u16>>) -> Self {
+        let mut years = self.years;
+        Arc::make_mut(&mut years).extend(found);
+        Self { years, ..self }
+    }
+}
+
 /// The status line after a scan: `"1998 tracks"` or
 /// `"1998 tracks, 11 files skipped"`.
 pub fn scan_summary(loaded: usize, skipped: usize) -> String {
@@ -274,10 +359,12 @@ pub struct Change {
 
 impl Change {
     /// The effect of reading one file. Covers aren't compared: a picture
-    /// read again is a new `Cover`, even if it looks the same.
+    /// read again is a new `Cover`, even if it looks the same. Years aren't
+    /// either, or a rescan would report every file that gains one.
     pub fn of(old: Option<&Track>, new: Option<&Track>) -> Self {
         let bare = |t: &Track| Track {
             cover: None,
+            year: None,
             ..t.clone()
         };
         match (old, new) {
@@ -364,6 +451,7 @@ mod tests {
             format: crate::library::AudioFormat::MP3,
             cover: None,
             release: None,
+            year: None,
         }
     }
 
@@ -855,5 +943,71 @@ mod tests {
             .add_cover(ReleaseId(7), first.clone())
             .add_cover(ReleaseId(7), second);
         assert_eq!(vm.shown_cover(), Some(first));
+    }
+
+    // ----- now playing -----
+
+    /// Albums X (1, 2) and Y (3), with X open.
+    fn two_albums() -> ViewModel {
+        vm_of(vec![at(1, "X", None), at(2, "X", None), at(3, "Y", None)]).navigate(Step::Open(0))
+    }
+
+    fn ended(id: u64) -> Event {
+        Event::TrackEnded {
+            track_id: TrackId(id),
+        }
+    }
+
+    fn title(vm: &ViewModel) -> Option<&str> {
+        vm.now.as_ref().map(|n| n.title.as_str())
+    }
+
+    #[test]
+    fn now_playing_stays_between_tracks() {
+        let vm = play(two_albums(), 0);
+        let now = NowPlaying {
+            id: TrackId(1),
+            title: "t1".into(),
+            subtitle: "A — X".into(),
+            duration_ms: 1000,
+        };
+        assert_eq!(vm.now, Some(now));
+        let vm = vm.apply(&ended(1));
+        assert_eq!(title(&vm), Some("t1"), "the list is still going");
+        assert_eq!(title(&vm.apply(&started(2))), Some("t2"));
+    }
+
+    #[test]
+    fn now_playing_clears_when_the_list_ends_or_stops() {
+        let vm = play(two_albums(), 1);
+        assert_eq!(title(&vm), Some("t2"));
+        assert_eq!(vm.clone().apply(&ended(2)).now, None);
+        assert_eq!(vm.apply(&Event::PlaybackStopped).now, None);
+    }
+
+    #[test]
+    fn now_playing_survives_another_library() {
+        let other = Arc::new(Library::new(vec![at(9, "Z", None)]));
+        let vm = play(two_albums(), 0).set_library(other, Utf8Path::new("/m"));
+        assert_eq!(title(&vm), Some("t1"));
+        let vm = vm.apply(&ended(1)).apply(&started(2));
+        assert_eq!(title(&vm), Some("t2"), "from the list's own library");
+    }
+
+    #[test]
+    fn the_playing_row_is_missing_when_another_album_is_open() {
+        let vm = play(two_albums(), 1);
+        assert_eq!(vm.playing_row(), 1);
+        assert_eq!(vm.navigate(Step::Open(1)).playing_row(), -1);
+    }
+
+    #[test]
+    fn a_new_year_is_not_counted_as_a_change() {
+        let old = at(1, "X", None);
+        let new = Track {
+            year: Some(1964),
+            ..old.clone()
+        };
+        assert_eq!(Change::of(Some(&old), Some(&new)), Change::default());
     }
 }

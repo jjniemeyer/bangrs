@@ -3,13 +3,14 @@
 //! debug info `build.rs` turns on for debug builds.
 #![cfg(debug_assertions)]
 
-use bangrs_audio::Command;
+use bangrs_audio::{Command, Volume};
 use bangrs_core::{AudioFormat, Change, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
 use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
-use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
+use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, restore_settings, wire_window};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, Model};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -31,6 +32,7 @@ fn tr(id: u64, title: &str) -> Track {
         format: AudioFormat::MP3,
         cover: None,
         release: None,
+        year: None,
     }
 }
 
@@ -92,10 +94,17 @@ struct Harness {
     commands: mpsc::Receiver<Command>,
     /// The covers asked for. No worker runs.
     requests: mpsc::Receiver<ReleaseId>,
+    /// The files whose years were asked for. No thread runs.
+    years: mpsc::Receiver<Vec<(TrackId, camino::Utf8PathBuf)>>,
 }
 
 impl Harness {
     fn new() -> Self {
+        Self::saving_in(None)
+    }
+
+    /// Settings are kept in `dir`, or nowhere.
+    fn saving_in(dir: Option<&Path>) -> Self {
         // Errors only if a platform is already set, which is fine.
         let _ = std::panic::catch_unwind(i_slint_backend_testing::init_no_event_loop);
         let window = MainWindow::new().unwrap();
@@ -110,6 +119,7 @@ impl Harness {
             track_ids: vec![],
         }));
         let (cover_tx, requests) = mpsc::channel();
+        let (years_tx, years) = mpsc::channel();
         let fx = Arc::new(MainSideEffects {
             link,
             vm: Arc::new(Mutex::new(ViewModel::default())),
@@ -121,13 +131,18 @@ impl Harness {
                 online: Default::default(),
                 setting: Setting(None),
             },
+            settings: Settings::new(dir),
+            years: years_tx,
+            volume: Volume::default(),
         });
         wire_window(&window, fx.clone());
+        restore_settings(&window, &fx.settings);
         Self {
             window,
             fx,
             commands,
             requests,
+            years,
         }
     }
 
@@ -177,7 +192,7 @@ impl Harness {
         let m = self.window.get_entries();
         (0..m.row_count())
             .filter_map(|i| m.row_data(i))
-            .map(|item| item.text.to_string())
+            .map(|item| item.label.to_string())
             .collect()
     }
 
@@ -186,7 +201,7 @@ impl Harness {
         let m = self.window.get_tracks();
         (0..m.row_count())
             .filter_map(|i| m.row_data(i))
-            .map(|item| item.text.to_string())
+            .map(|item| item.label.to_string())
             .collect()
     }
 
@@ -390,28 +405,31 @@ fn paused_play_without_highlight_resumes() {
 // ----- Slice C: formats -----
 
 #[test]
-fn format_box_hidden_with_one_format() {
+fn format_buttons_are_hidden_with_one_format() {
     let h = Harness::new();
     h.load_shelf();
-    assert!(h.find("Format").is_empty());
+    assert!(h.find("Format: MP3").is_empty());
 }
 
 #[test]
-fn format_box_lists_formats_and_starts_on_the_most_common() {
+fn format_buttons_start_on_the_most_common() {
     let h = Harness::new();
     h.fx.apply_library("/m".into(), two_formats(), 0);
-    let combo = h.find("Format");
-    assert_eq!(combo.len(), 1);
-    assert_eq!(combo[0].accessible_value().as_deref(), Some("Vorbis"));
-    let formats: Vec<String> = h
-        .window
-        .get_formats()
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(formats, ["MP3", "Vorbis"]);
+    let checked = |label: &str| h.find(label).iter().find_map(|e| e.accessible_checked());
+    assert_eq!(checked("Format: MP3"), Some(false));
+    assert_eq!(checked("Format: Vorbis"), Some(true));
     h.click("X");
     assert_eq!(h.rows(), ["A — v1", "A — v2", "A — v3"]);
+}
+
+#[test]
+fn a_format_button_switches_the_album() {
+    let h = Harness::new();
+    h.fx.apply_library("/m".into(), two_formats(), 0);
+    h.click("X");
+    h.click("Format: MP3");
+    assert_eq!(h.window.get_format(), "MP3");
+    assert_eq!(h.rows(), ["A — m1", "A — m2"]);
 }
 
 #[test]
@@ -933,4 +951,405 @@ fn an_update_keeps_the_highlight_on_the_playing_track() {
     assert_eq!(h.window.get_selected_row(), 0);
     assert_eq!(h.window.get_status(), "6 tracks (1 new)");
     assert!(h.fx.vm.lock().unwrap().is_playing);
+}
+
+// ----- playerUI A -----
+
+use bangrs_ui::settings::{Settings, Theme};
+use slint::SharedString;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+impl Harness {
+    /// Click with the mouse, which also gives a list the focus.
+    fn press(&self, label: &str) {
+        let found = self.find(label);
+        assert!(!found.is_empty(), "no element labelled {label:?}");
+        found[0].mock_single_click(PointerEventButton::Left);
+    }
+
+    fn key(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Let `changed` callbacks run, as the event loop would.
+    fn settle(&self) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    }
+
+    /// Choose from the theme menu, which reads `now` at the moment.
+    fn choose_theme(&self, now: &str, next: &str) {
+        self.click(&format!("Theme: {now}"));
+        self.click(next);
+        self.settle();
+    }
+
+    /// Three tracks, a0 to a2, listed at once.
+    fn load_album(&self) {
+        self.fx.apply_library("/a".into(), album(0, "a"), 0);
+        self.sent();
+    }
+}
+
+#[test]
+fn the_theme_follows_the_system_at_first() {
+    // The test backend reports no preference, which counts as light.
+    let h = Harness::new();
+    assert_eq!(h.window.get_theme_mode(), 0);
+    assert!(!h.window.get_is_dark());
+    assert_eq!(h.find("Theme: System").len(), 1);
+}
+
+#[test]
+fn choosing_a_theme_changes_and_saves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    h.choose_theme("System", "Dark");
+    assert!(h.window.get_is_dark());
+    assert_eq!(h.fx.settings.theme(), Theme::Dark);
+
+    let next = Harness::saving_in(Some(dir.path()));
+    assert!(next.window.get_is_dark(), "restored at the next launch");
+}
+
+#[test]
+fn choosing_system_forgets_the_saved_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("theme"), "dark").unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    assert!(h.window.get_is_dark());
+    h.choose_theme("Dark", "System");
+    assert!(!h.window.get_is_dark());
+    assert_eq!(h.fx.settings.theme(), Theme::System);
+}
+
+#[test]
+fn the_theme_menu_works_from_the_keyboard() {
+    let h = Harness::new();
+    h.click("Theme: System");
+    [Key::DownArrow, Key::DownArrow]
+        .into_iter()
+        .for_each(|k| h.key(k));
+    h.key(Key::Return);
+    h.settle();
+    assert_eq!(h.window.get_theme_mode(), 2);
+    assert!(h.find("Light").is_empty(), "the menu has closed");
+
+    h.click("Theme: Dark");
+    assert!(!h.find("Light").is_empty());
+    h.key(Key::Escape);
+    assert!(h.find("Light").is_empty());
+    assert_eq!(h.window.get_theme_mode(), 2, "Escape changes nothing");
+}
+
+#[test]
+fn hiding_the_sidebar_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert!(h.fx.settings.hide_sidebar.is_on());
+
+    let next = Harness::saving_in(Some(dir.path()));
+    next.click("Show sidebar");
+    assert!(!next.window.get_sidebar_hidden());
+    assert!(!next.fx.settings.hide_sidebar.is_on());
+}
+
+#[test]
+fn the_open_album_survives_hiding_the_sidebar() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.click("Cream");
+    h.click("Gears");
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert_eq!(h.rows(), ["Cream — g1", "Cream — g2"]);
+    h.click("Show sidebar");
+    assert_eq!(h.entries(), ["Fresh", "Gears"]);
+    assert_eq!(h.window.get_entry_row(), 1);
+}
+
+#[test]
+fn the_status_shows_while_the_sidebar_is_hidden() {
+    let h = Harness::new();
+    h.load_album();
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert!(h.find("3 tracks")[0].size().width > 0.0);
+}
+
+#[test]
+fn enter_plays_the_highlighted_row() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(Key::Return);
+    assert_eq!(h.plays(), vec![1]);
+}
+
+#[test]
+fn space_pauses_and_resumes() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(" ");
+    assert_eq!(h.plays(), vec![1]);
+    h.event(started(1));
+    h.key(" ");
+    assert_eq!(h.sent(), [Command::Pause]);
+    h.event(Event::PlaybackPaused);
+    h.key(" ");
+    assert_eq!(h.sent(), [Command::Resume]);
+}
+
+#[test]
+fn home_and_end_reach_both_ends_of_the_list() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(Key::End);
+    assert_eq!((h.window.get_selected_row(), h.vm_selected_row()), (2, 2));
+    h.key(Key::Home);
+    assert_eq!((h.window.get_selected_row(), h.vm_selected_row()), (0, 0));
+}
+
+#[test]
+fn arrows_pass_a_folder_and_enter_opens_it() {
+    // Cream is a folder, and Zappa/Sheik an album.
+    let h = Harness::new();
+    h.load_shelf();
+    h.press("Zappa/Sheik");
+    h.key(Key::UpArrow);
+    assert_eq!(h.entries(), ["Cream", "Zappa/Sheik"], "only outlined");
+    assert_eq!(h.rows(), ["Zappa — s1"]);
+    h.key(Key::Return);
+    assert_eq!(h.entries(), ["Fresh", "Gears"]);
+    h.key(Key::DownArrow);
+    h.key(Key::DownArrow);
+    h.key(Key::Return);
+    assert_eq!(h.rows(), ["Cream — g1", "Cream — g2"]);
+}
+
+// ----- playerUI B -----
+
+use std::collections::HashMap;
+
+impl Harness {
+    /// The tracks whose years were asked for, one list per request.
+    fn years_asked(&self) -> Vec<Vec<u64>> {
+        self.years
+            .try_iter()
+            .map(|files| files.into_iter().map(|(id, _)| id.0).collect())
+            .collect()
+    }
+
+    fn open_gears(&self) {
+        self.click("Cream");
+        self.click("Gears");
+    }
+}
+
+/// What the thread reports for Gears' two tracks.
+fn gears_years(year: Option<u16>) -> HashMap<TrackId, Option<u16>> {
+    [2, 3].map(|id| (TrackId(id), year)).into()
+}
+
+#[test]
+fn opening_an_album_asks_for_its_missing_years() {
+    let h = Harness::new();
+    let tracks = shelf()
+        .into_iter()
+        .map(|t| Track {
+            year: (t.id.0 == 2).then_some(1972),
+            ..t
+        })
+        .collect();
+    h.fx.apply_library("/m".into(), tracks, 0);
+    h.open_gears();
+    assert_eq!(h.years_asked(), [[3]], "track 2 has a year");
+}
+
+#[test]
+fn an_album_is_read_for_years_only_once() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    assert_eq!(h.years_asked(), [[2, 3]]);
+    h.fx.years_arrived(gears_years(None));
+    h.click("Fresh");
+    h.click("Gears");
+    assert_eq!(h.years_asked(), [[1]], "only Fresh is new");
+}
+
+#[test]
+fn a_year_that_arrives_late_shows_in_the_heading() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    assert_eq!(h.window.get_album_title(), "Gears");
+    assert_eq!(h.window.get_album_artist(), "Cream");
+    assert_eq!(h.window.get_album_details(), "2 tracks · 1 min");
+    h.fx.years_arrived(gears_years(Some(1972)));
+    assert_eq!(h.window.get_album_details(), "1972 · 2 tracks · 1 min");
+}
+
+#[test]
+fn the_bar_shows_the_title_and_length() {
+    let h = Harness::new();
+    assert!(h.find("Seek").is_empty(), "no bar while stopped");
+    h.play_vorbis();
+    assert_eq!(h.window.get_now_title(), "v1");
+    assert_eq!(h.window.get_now_subtitle(), "A — X");
+    assert_eq!(h.window.get_duration_ms(), 1000);
+    assert_eq!(h.window.get_playing_row(), 0);
+    assert_eq!(h.find("Seek").len(), 1);
+    h.event(Event::PlaybackStopped);
+    assert_eq!(h.window.get_now_title(), "");
+    assert!(h.find("Seek").is_empty());
+}
+
+#[test]
+fn the_album_title_has_room_in_the_smallest_window() {
+    // Beside a cover, with the sidebar open and several formats.
+    let h = Harness::new();
+    let tracks = two_formats()
+        .into_iter()
+        .map(|t| Track {
+            album: Some("Sheik".into()),
+            cover: Some(cover(3, 10)),
+            ..t
+        })
+        .collect();
+    h.fx.apply_library("/m".into(), tracks, 0);
+    h.click("X");
+    let window = h.window.window();
+    window.set_size(slint::LogicalSize::new(760.0, 480.0));
+    let width = h.find("Sheik")[0].size().width;
+    assert!(width >= 200.0, "only {width} px wide");
+}
+
+#[test]
+fn track_numbers_line_up_under_their_heading() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    let right = |label: &str| {
+        let e = &h.find(label)[0];
+        e.absolute_position().x + e.size().width
+    };
+    assert_eq!(right("1"), right("#"));
+}
+
+// ----- playerUI C -----
+
+impl Harness {
+    /// Drag the slider `label` from one place to another, 0 to 1.
+    fn drag(&self, label: &str, from: f32, to: f32) {
+        let slider = &self.find(label)[0];
+        let (corner, size) = (slider.absolute_position(), slider.size());
+        let at = |part: f32| {
+            slint::LogicalPosition::new(corner.x + size.width * part, corner.y + size.height / 2.0)
+        };
+        let button = PointerEventButton::Left;
+        [
+            WindowEvent::PointerMoved { position: at(from) },
+            WindowEvent::PointerPressed {
+                position: at(from),
+                button,
+            },
+            WindowEvent::PointerMoved { position: at(to) },
+            WindowEvent::PointerReleased {
+                position: at(to),
+                button,
+            },
+        ]
+        .into_iter()
+        .for_each(|e| self.window.window().dispatch_event(e));
+    }
+}
+
+#[test]
+fn releasing_the_bar_sends_a_seek() {
+    let h = Harness::new();
+    h.play_vorbis(); // v1, 1 s long
+    h.drag("Seek", 0.1, 0.5);
+    let sent = h.sent();
+    let [Command::Seek(to)] = sent[..] else {
+        panic!("sent {sent:?}")
+    };
+    assert!((480..=520).contains(&to.as_millis()), "sought {to:?}");
+    assert_eq!(h.window.get_position_ms() as u128, to.as_millis());
+}
+
+// ----- playerUI D -----
+
+impl Harness {
+    /// Start with the slider at `level`.
+    fn at_volume(level: f32) -> Self {
+        let h = Harness::new();
+        h.window.set_volume(level);
+        h.window.set_heard_volume(level);
+        h
+    }
+
+    fn gain(&self) -> f32 {
+        self.fx.volume.gain()
+    }
+}
+
+#[test]
+fn mute_and_unmute_return_to_the_last_level() {
+    let h = Harness::at_volume(0.6);
+    h.click("Mute");
+    assert_eq!((h.window.get_volume(), h.gain()), (0.0, 0.0));
+    h.click("Unmute");
+    assert_eq!(h.window.get_volume(), 0.6);
+    assert!((h.gain() - 0.216).abs() < 1e-4, "0.6 cubed: {}", h.gain());
+}
+
+#[test]
+fn unmute_after_dragging_to_zero_is_not_full_volume() {
+    let h = Harness::at_volume(0.6);
+    h.drag("Volume", 0.5, 0.0);
+    assert_eq!(h.window.get_volume(), 0.0);
+    h.click("Unmute");
+    assert_eq!(h.window.get_volume(), 0.6, "the level before the drag");
+}
+
+#[test]
+fn unmute_after_stepping_to_zero_is_not_full_volume() {
+    let h = Harness::at_volume(0.1);
+    let step_down = || h.find("Volume")[0].invoke_accessible_decrement_action();
+    step_down();
+    step_down();
+    assert_eq!(h.window.get_volume(), 0.0, "exactly 0, not nearly");
+    h.click("Unmute");
+    let level = h.window.get_volume();
+    assert!((level - 0.05).abs() < 1e-4, "the last step: {level}");
+}
+
+// ----- the player bar -----
+
+#[test]
+fn the_time_is_not_a_second_behind() {
+    // 62 / 185 * 185 comes out just under 62.
+    let h = Harness::new();
+    h.window.set_duration_ms(185_000);
+    h.window.set_position_ms(62_000);
+    assert_eq!(h.find("1:02").len(), 1);
+}
+
+#[test]
+fn the_buttons_are_centered() {
+    let h = Harness::new();
+    let size = slint::LogicalSize::new(1100.0, 720.0);
+    h.window.window().set_size(size);
+    let (first, last) = (&h.find("Previous")[0], &h.find("Skip")[0]);
+    let left = first.absolute_position().x;
+    let right = last.absolute_position().x + last.size().width;
+    let off = (left + right) / 2.0 - size.width / 2.0;
+    assert!(off.abs() < 1.0, "{off} px off center");
 }

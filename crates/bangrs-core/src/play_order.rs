@@ -139,6 +139,7 @@ mod tests {
             format: AudioFormat::MP3,
             cover: None,
             release: None,
+            year: None,
         }
     }
 

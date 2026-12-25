@@ -46,8 +46,13 @@ impl PlayerHandle {
     pub fn stop(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Stop)
     }
-    pub fn seek(&self, position: Duration) -> Result<(), HandleError> {
-        send(&self.tx, Command::Seek(position))
+    /// The new position shows at once, so the bar doesn't jump back while
+    /// the engine catches up.
+    pub fn seek(&self, to: Duration) -> Result<(), HandleError> {
+        send(&self.tx, Command::Seek(to))?;
+        self.position
+            .store(to.as_millis() as u64, Ordering::Relaxed);
+        Ok(())
     }
     pub fn set_library(&self, lib: Arc<Library>) -> Result<(), HandleError> {
         send(&self.tx, Command::SetLibrary(lib))
@@ -147,5 +152,14 @@ mod tests {
         h.previous().unwrap();
         let sent: Vec<_> = rx.try_iter().collect();
         assert_eq!(sent, [Command::Next, Command::Previous]);
+    }
+
+    #[test]
+    fn the_handle_shows_the_new_position_at_once() {
+        let (h, rx) = fresh_handle();
+        let to = Duration::from_millis(42_000);
+        h.seek(to).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Command::Seek(to));
+        assert_eq!(h.position(), to, "before the engine has seen it");
     }
 }

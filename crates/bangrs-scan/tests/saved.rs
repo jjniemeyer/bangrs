@@ -49,6 +49,7 @@ fn full(id: u64, cover: Option<Cover>) -> Entry {
         format: AudioFormat::OPUS,
         cover,
         release: Some(ReleaseId(0x00a1_b2c3)),
+        year: None,
     };
     Entry {
         path,
@@ -218,4 +219,43 @@ fn the_hash_never_changes() {
     assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
     assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
     assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
+}
+
+/// Save one track from 1964 as `/m`.
+fn save_1964(store: &Store) {
+    let entry = full(1, None);
+    let track = entry.track.clone().map(|t| Track {
+        year: Some(1964),
+        ..t
+    });
+    let entries = [Entry { track, ..entry }];
+    store
+        .save(Path::new("/m"), &entries, &Covers::new())
+        .unwrap();
+}
+
+/// The year of the one track in `/m`. The outer `None`: nothing loads.
+fn loaded_year(store: &Store) -> Option<Option<u16>> {
+    Some(load(store, "/m")?.first()?.track.as_ref()?.year)
+}
+
+#[test]
+fn the_year_comes_back_from_a_saved_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    save_1964(&store);
+    assert_eq!(loaded_year(&store), Some(Some(1964)));
+}
+
+#[test]
+fn a_library_saved_before_years_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(dir.path());
+    save_1964(&store);
+    let file = library_file(dir.path());
+    let text = fs::read_to_string(&file).unwrap();
+    let older = text.replace(",\"year\":1964", "");
+    assert_ne!(older, text, "the year was saved as expected");
+    fs::write(&file, older).unwrap();
+    assert_eq!(loaded_year(&store), Some(None));
 }

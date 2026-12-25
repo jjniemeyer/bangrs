@@ -4,6 +4,8 @@ A minimal desktop music player built in Rust. A learning project — the goal is
 
 It scans a folder of `mp3` / `flac` / `wav` / `ogg` files, lets you browse it by folder or artist, and plays an album through the default audio device.
 
+![The bangrs window in the dark theme: albums on the left, tracks on the right, and the player bar below](docs/window-dark.png)
+
 ## Workspace layout
 
 Five crates under `crates/`, each depending only on what's below it:
@@ -34,8 +36,34 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 
 1. Click **Pick Library** and choose a folder containing audio files. Next
    time, bangrs opens it by itself.
-2. Browse by **Folders** or **Artists** on the left; the open album's tracks show on the right.
-3. Select a track and press **Play**. The album plays from there to its end. While it plays, the button reads **Pause**. To switch to another track, press **Pause**, select the track and press **Play**. **Previous** goes back a track, or restarts this one after 3 seconds. **Skip** goes to the next one.
+2. Browse by **Folders** or **Artists** on the left. The open album's tracks
+   show on the right.
+3. Double-click a track to play it. The album plays from there to its end.
+   The buttons at the bottom pause, stop, and move back and forward.
+   **Previous** restarts the track after its first 3 seconds.
+   Drag the bar below them to move within the track.
+
+## The window
+
+![The same window in the light theme](docs/window-light.png)
+
+- **Theme**: the menu at the top right has System, Light and Dark. System
+  follows your desktop.
+- **Sidebar**: the first button at the top hides and shows it.
+- **Year**: shown when your files have one. An album scanned before version
+  0.5.0 has its tags read the first time you open it. **Rescan** saves the
+  years for good.
+- **Keys**, once you have clicked in a list:
+
+| Key | Tracks | Browser |
+|---|---|---|
+| Up, Down, Page Up, Page Down, Home, End | Select | Move the outline |
+| Enter | Play | Open |
+| Space | Play or pause | Play or pause |
+
+bangrs remembers the theme, the sidebar and the volume.
+
+With the focus on the bar or the volume, Left and Right move by 5%.
 
 ## Your library
 

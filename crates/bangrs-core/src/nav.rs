@@ -19,6 +19,14 @@ pub enum BrowseMode {
     Artists,
 }
 
+/// What the entries at the current level are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Folder,
+    Artist,
+    Album,
+}
+
 /// One entry in the drill-down list. An entry with children is opened by
 /// going into it; one without is a leaf whose tracks are shown.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -176,6 +184,14 @@ impl Nav {
                     ..self
                 }
             }
+        }
+    }
+
+    pub fn entry_kind(&self) -> EntryKind {
+        match (self.mode, self.path.is_empty()) {
+            (BrowseMode::Folders, _) => EntryKind::Folder,
+            (BrowseMode::Artists, true) => EntryKind::Artist,
+            (BrowseMode::Artists, false) => EntryKind::Album,
         }
     }
 

@@ -168,6 +168,7 @@ struct Rig {
     cmd: mpsc::SyncSender<Command>,
     events: Receiver<Event>,
     shared: Arc<Shared>,
+    position: Arc<AtomicU64>,
 }
 
 impl Rig {
@@ -187,8 +188,12 @@ impl Rig {
                 let path = dir.path().join(format!("t{i:02}.wav"));
                 write_wav(&path, rate, secs)
             });
-        // The scanner walks by file name, so ids come out in `rates` order
-        // with the sentinel last.
+        Self::over(dir)
+    }
+
+    /// An engine for the files in `dir`. The scanner walks by file name,
+    /// so ids come out in that order, with the sentinel last.
+    fn over(dir: tempfile::TempDir) -> Self {
         let tracks: Vec<_> = FilesystemScanner::new()
             .scan(dir.path())
             .map(Result::unwrap)
@@ -202,7 +207,8 @@ impl Rig {
         let device = FakeDevice(shared.clone());
         let library = Arc::new(Library::new(tracks));
         let position = Arc::new(AtomicU64::new(0));
-        std::thread::spawn(move || run_with(device, library, cmd_rx, ev_tx, position));
+        let pos = position.clone();
+        std::thread::spawn(move || run_with(device, library, cmd_rx, ev_tx, pos));
         Self {
             _dir: dir,
             ids,
@@ -210,6 +216,7 @@ impl Rig {
             cmd,
             events,
             shared,
+            position,
         }
     }
 
@@ -916,4 +923,102 @@ fn set_list_rewrites_both_sides() {
     assert_eq!(rig.next(), started(b));
     rig.send(Command::Next);
     assert_eq!(rig.next(), started(e));
+}
+
+// ----- seeking -----
+//
+// The output holds what it is given unless told to flow, so without a
+// seek the position stays at about 250 ms.
+
+impl Rig {
+    /// One 10 s track, playing.
+    fn playing_10s() -> Self {
+        let rig = Rig::timed(&[(48_000, 10)]);
+        rig.play_list(0);
+        assert_eq!(rig.next(), started(rig.ids[0]));
+        rig
+    }
+
+    fn seek_ms(&self, ms: u64) {
+        self.send(Command::Seek(Duration::from_millis(ms)));
+    }
+
+    /// Wait until the shared position is within `range`. It is stored
+    /// while paused too, when no `PositionUpdate` is sent.
+    fn wait_within(&self, range: std::ops::RangeInclusive<u64>) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !range.contains(&self.position.load(Ordering::SeqCst)) {
+            assert!(
+                Instant::now() < deadline,
+                "at {} ms, wanted {range:?}",
+                self.position.load(Ordering::SeqCst)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn seek_moves_the_position() {
+    let rig = Rig::playing_10s();
+    rig.seek_ms(5_000);
+    rig.wait_past(4_950);
+    rig.seek_ms(1_000);
+    rig.wait_within(950..=1_400);
+}
+
+#[test]
+fn seek_drops_the_buffered_audio() {
+    let rig = Rig::playing_10s();
+    rig.wait_past(200);
+    let before = rig.clears();
+    rig.seek_ms(5_000);
+    rig.wait_past(4_950);
+    assert_eq!(rig.clears(), before + 1);
+}
+
+#[test]
+fn seek_while_paused_moves_and_stays_paused() {
+    let rig = Rig::playing_10s();
+    rig.send(Command::Pause);
+    assert_eq!(rig.next(), Event::PlaybackPaused);
+    rig.seek_ms(5_000);
+    // A playing engine would fill its buffer and go on to about 5250.
+    rig.wait_within(4_950..=5_000);
+    std::thread::sleep(Duration::from_millis(150));
+    rig.wait_within(4_950..=5_000);
+    rig.send(Command::Resume);
+    assert_eq!(rig.next(), Event::PlaybackResumed);
+    rig.wait_past(5_100);
+}
+
+#[test]
+fn seek_to_the_end_starts_the_next_track() {
+    let rig = Rig::timed(&[(48_000, 10), (48_000, 1)]);
+    let [a, b] = rig.ids[..] else { panic!() };
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(a));
+    rig.seek_ms(10_000);
+    assert_eq!(rig.take(2), [ended(a), started(b)]);
+}
+
+#[test]
+fn seek_while_stopped_is_ignored() {
+    let rig = Rig::new(&[48_000]);
+    rig.seek_ms(500);
+    rig.assert_nothing_more();
+}
+
+#[test]
+fn seek_works_in_an_ogg_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../bangrs-scan/tests/fixtures/sine-550-1s.ogg");
+    std::fs::copy(fixture, dir.path().join("t00.ogg")).unwrap();
+    write_wav(&dir.path().join("t01.wav"), DEVICE_RATE, 1);
+    let rig = Rig::over(dir);
+    rig.play_list(0);
+    assert_eq!(rig.next(), started(rig.ids[0]));
+    rig.seek_ms(600);
+    rig.wait_past(550);
 }

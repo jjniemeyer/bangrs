@@ -1,22 +1,783 @@
-// Minimal Slint UI — green agent can iterate.
-import {
-    Button, ComboBox, VerticalBox, HorizontalBox, ListView, StandardListView,
-    Switch
-} from "std-widgets.slint";
+// Slint UI for bangrs.
+import { ListView, Palette } from "std-widgets.slint";
 
+// ---------------------------------------------------------------------------
+// Theme: every color in the window, once per scheme.
+// ---------------------------------------------------------------------------
+global Theme {
+    in-out property <int> mode: 0; // 0 = System, 1 = Light, 2 = Dark
+
+    // In System mode the widget style already follows the desktop, so its
+    // background tells us which scheme is in use.
+    property <color> style-background: Palette.background;
+    out property <bool> dark: root.mode == 2 || (root.mode == 0
+        && root.style-background.red + root.style-background.green
+            + root.style-background.blue < 384);
+
+    out property <color> background: root.dark ? #1c1c1c : #ffffff;
+    out property <color> bar: root.dark ? #242424 : #f3f4f5;
+    out property <color> sidebar: root.dark ? #202020 : #f7f8f8;
+    out property <color> deck: root.dark ? #292929 : #eceeef;
+    out property <color> well: root.dark ? #151515 : #e2e5e6;
+    out property <color> edge: root.dark ? #111111 : #d5d9da;
+    out property <color> rule: root.dark ? #3c3c3c : #cdd2d3;
+    out property <color> text: root.dark ? #f2f2f2 : #1b1d1e;
+    out property <color> muted: root.dark ? #b4b4b4 : #555b5d;
+    out property <color> selected: root.dark ? #363636 : #dfe9eb;
+    out property <color> hover: root.dark ? #383838 : #dde2e3;
+    out property <color> row-hover: root.dark ? #292929 : #eceeef;
+    out property <color> track: root.dark ? #5a5a5a : #a9b0b2;
+    out property <color> thumb: root.dark ? #ffffff : #006a78;
+    out property <color> accent: root.dark ? #65d2e1 : #006a78;
+    out property <color> accent-hover: root.dark ? #8be0eb : #00808f;
+    out property <color> on-accent: root.dark ? #101010 : #ffffff;
+}
+
+// Icons, drawn on a 24 x 24 grid.
+global Icons {
+    out property <string> previous: "M5 5h2.5v14H5z M20 5v14L8.5 12z";
+    out property <string> play: "M8 4.5v15L20 12z";
+    out property <string> pause: "M6 5h4v14H6z M14 5h4v14h-4z";
+    out property <string> stop: "M6 6h12v12H6z";
+    out property <string> skip: "M16.5 5H19v14h-2.5z M4 5v14l11.5-7z";
+    out property <string> speaker: "M3 9v6h4l6 5V4L7 9z";
+
+    out property <string> waves:
+        "M16 8.5a5 5 0 0 1 0 7 M18.5 5.5a9 9 0 0 1 0 13";
+    out property <string> muted: "M16.5 9.5l5 5 M21.5 9.5l-5 5";
+    out property <string> back: "M15 5l-7 7 7 7";
+    out property <string> folder: "M3 6h6l2 3h10v10H3z";
+    out property <string> sidebar: "M3 4h18v16H3z M9 4v16";
+    out property <string> artist: "M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 "
+        + "M4 21a8 7 0 0 1 16 0";
+    out property <string> rescan: "M20 11a8 8 0 1 0 -2.3 6.7 M20 4v7h-7";
+    out property <string> disc: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0 "
+        + "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0";
+    out property <string> system: "M3 4h18v12H3z M8 20h8 M12 16v4";
+    out property <string> light: "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 "
+        + "M12 2v2 M12 20v2 M2 12h2 M20 12h2 M4.9 4.9l1.4 1.4 "
+        + "M17.7 17.7l1.4 1.4 M4.9 19.1l1.4 -1.4 M17.7 6.3l1.4 -1.4";
+    out property <string> dark:
+        "M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z";
+}
+
+export enum RowIcon { blank, folder, artist, album }
+
+// One row of either list. `label` is what a screen reader says, and what
+// the tests look for.
+export struct RowItem {
+    label: string,
+    title: string,
+    icon: RowIcon,
+    // Track list only.
+    number: string,
+    artist: string,
+    time: string,
+}
+
+// ---------------------------------------------------------------------------
+// Building blocks
+// ---------------------------------------------------------------------------
+component Label inherits Text {
+    color: Theme.text;
+    font-size: 14px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Icon {
+    in property <string> solid;   // filled part
+    in property <string> outline; // stroked part
+    in property <color> tint: Theme.text;
+    in property <length> size: 18px;
+
+    width: root.size;
+    min-height: root.size;
+
+    if root.solid != "": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.solid;
+        fill: root.tint;
+    }
+    if root.outline != "": Path {
+        width: root.size;
+        height: root.size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.outline;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+    }
+}
+
+// Round, icon-only button. `label` is what a screen reader says.
+component IconButton {
+    in property <string> label;
+    in property <string> solid;
+    in property <string> outline;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <length> diameter: 44px;
+    in property <length> icon-size: 22px;
+    callback clicked();
+
+    width: root.diameter;
+    min-height: root.diameter;
+    opacity: root.enabled ? 1 : 0.4;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) { root.clicked(); }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        width: root.diameter;
+        height: root.diameter;
+        border-radius: self.width / 2;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+        background: root.primary
+            ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+            : (touch.has-hover && root.enabled ? Theme.hover : transparent);
+        Icon {
+            size: root.icon-size;
+            solid: root.solid;
+            outline: root.outline;
+            tint: root.primary ? Theme.on-accent : Theme.text;
+        }
+    }
+}
+
+// Flat button with an icon and a label.
+component FlatButton {
+    in property <string> text;
+    in property <string> outline;
+    in property <string> description: root.text;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-height: 44px;
+    horizontal-stretch: 0;
+    opacity: root.enabled ? 1 : 0.4;
+
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) { root.clicked(); }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        border-radius: 4px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+        background: touch.has-hover && root.enabled
+            ? Theme.hover : transparent;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+            Icon { outline: root.outline; }
+            Label { text: root.text; overflow: clip; }
+        }
+    }
+}
+
+// One half of the Folders / Artists switch.
+component SegmentButton {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+
+    min-height: 40px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-enabled: true;
+    accessible-action-default => { root.clicked(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        border-radius: 4px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+        background: root.active ? Theme.accent : transparent;
+        Label {
+            text: root.text;
+            font-weight: 500;
+            horizontal-alignment: center;
+            color: root.active ? Theme.on-accent : Theme.muted;
+        }
+    }
+}
+
+component RadioOption {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    min-height: 44px;
+    horizontal-stretch: 0;
+
+    accessible-role: radio-button;
+    accessible-label: "Format: " + root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-enabled: true;
+    accessible-action-default => { root.clicked(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { root.clicked(); } }
+    HorizontalLayout {
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: root.selected ? 5px : 2px;
+                border-color: root.selected ? Theme.accent
+                    : keys.has-focus ? Theme.text : Theme.muted;
+                background: root.selected ? Theme.on-accent : transparent;
+            }
+        }
+        Label {
+            text: root.text;
+            overflow: clip;
+            font-weight: keys.has-focus ? 700 : 400;
+        }
+    }
+}
+
+// On or off, with the label on the left.
+component ToggleSwitch {
+    in property <string> text;
+    in-out property <bool> checked;
+    callback toggled();
+
+    min-height: 44px;
+    horizontal-stretch: 0;
+
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: true;
+    accessible-action-default => { root.flip(); }
+
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.flip();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { root.flip(); } }
+    HorizontalLayout {
+        spacing: 12px;
+        Label { text: root.text; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: keys.has-focus ? 2px : 0px;
+                border-color: Theme.text;
+                background: root.checked ? Theme.accent : Theme.track;
+                Rectangle {
+                    x: root.checked ? parent.width - self.width - 4px : 4px;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: root.checked
+                        ? Theme.on-accent : Theme.background;
+                }
+            }
+        }
+    }
+}
+
+// The theme button and its menu.
+component ThemeMenu {
+    in property <int> mode; // 0 = System, 1 = Light, 2 = Dark
+    callback chosen(int);
+
+    property <[string]> names: ["System", "Light", "Dark"];
+    property <[string]> icons: [Icons.system, Icons.light, Icons.dark];
+    property <int> cursor;
+
+    min-width: 112px;
+    horizontal-stretch: 0;
+
+    function pick(mode: int) {
+        menu.close();
+        root.chosen(mode);
+    }
+
+    FlatButton {
+        text: root.names[root.mode];
+        description: "Theme: " + self.text;
+        outline: root.icons[root.mode];
+        clicked => {
+            root.cursor = root.mode;
+            menu.show();
+        }
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 160px;
+        height: 140px;
+        close-policy: close-on-click-outside;
+        forward-focus: menu-keys;
+
+        menu-keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.cursor = max(0, root.cursor - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.cursor = min(2, root.cursor + 1);
+                    return accept;
+                }
+                if (event.text == "\n" || event.text == " ") {
+                    root.pick(root.cursor);
+                    return accept;
+                }
+                return reject; // Escape closes the popup.
+            }
+            Rectangle {
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.rule;
+                background: Theme.bar;
+                VerticalLayout {
+                    padding: 4px;
+                    for name[i] in root.names: Rectangle {
+                        border-radius: 4px;
+                        background: i == root.cursor
+                            ? Theme.selected : transparent;
+                        accessible-role: button;
+                        accessible-label: name;
+                        accessible-checkable: true;
+                        accessible-checked: i == root.mode;
+                        accessible-action-default => { root.pick(i); }
+                        TouchArea {
+                            changed has-hover => {
+                                if (self.has-hover) { root.cursor = i; }
+                            }
+                            clicked => { root.pick(i); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            spacing: 8px;
+                            Icon { outline: root.icons[i]; }
+                            Label { text: name; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component ColumnTitle inherits Label {
+    font-size: 13px;
+    color: Theme.muted;
+}
+
+// Slider from 0 to 1. `grabbed` fires before a drag or a key press moves
+// it, `edited` while it moves, and `released` at the end.
+component AccentSlider {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> enabled: true;
+    callback grabbed();
+    callback edited(float);
+    callback released(float);
+
+    property <float> drag-value;
+    // Where the thumb is: under the pointer during a drag.
+    out property <float> shown: max(0, min(1,
+        touch.pressed ? root.drag-value : root.value));
+
+    min-width: 60px;
+    min-height: 20px;
+    horizontal-stretch: 1;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: round(root.shown * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { root.nudge(0.05); }
+    accessible-action-decrement => { root.nudge(-0.05); }
+
+    function drag-to(position: length) {
+        root.drag-value = max(0, min(1, position / root.width));
+        root.edited(root.drag-value);
+    }
+    // Rounded to 1%, so steps down end at exactly 0.
+    function nudge(by: float) {
+        if (root.enabled) {
+            root.grabbed();
+            root.drag-value =
+                max(0, min(1, round((root.value + by) * 100) / 100));
+            root.edited(root.drag-value);
+            root.released(root.drag-value);
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.nudge(-0.05);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.nudge(0.05);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        x: 0px;
+        width: root.width * root.shown;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    if root.enabled: Rectangle {
+        x: (root.width - self.width) * root.shown;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.thumb;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        moved => {
+            if (self.pressed) { root.drag-to(self.mouse-x); }
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.grabbed();
+                    root.drag-to(self.mouse-x);
+                } else if (event.kind == PointerEventKind.up) {
+                    root.released(root.drag-value);
+                }
+            }
+        }
+    }
+}
+
+// Either list. Like StandardListView, `current-item` is two-way, and
+// `current-item-changed` fires for clicks and keys but not when Rust sets
+// the row.
+component RowList {
+    in property <string> label;
+    in property <[RowItem]> model;
+    in property <bool> columns: false;
+    in property <int> playing-row: -1;
+    // Whether moving with the keys also selects. The browser leaves it
+    // off: selecting opens, and Down would go straight into a folder.
+    in property <bool> select-on-move: false;
+    in-out property <int> current-item: -1;
+    callback current-item-changed(int);
+    callback activated(int); // double-click, or Enter if select-on-move
+    callback space-pressed();
+
+    // The outlined row, which the keys move.
+    property <int> cursor: -1;
+    property <length> row-height: root.columns ? 40px : 44px;
+    property <int> page: max(1, floor(list.visible-height / root.row-height));
+
+    vertical-stretch: 1;
+    min-height: 120px;
+
+    accessible-role: AccessibleRole.list;
+    accessible-label: root.label;
+
+    changed current-item => { root.cursor = root.current-item; }
+    changed playing-row => {
+        if (root.playing-row >= 0) { root.reveal(root.playing-row); }
+    }
+
+    function choose(row: int) {
+        if (row >= 0 && row < root.model.length && row != root.current-item) {
+            root.current-item = row;
+            root.current-item-changed(row);
+            // Rust may have cleared it, after going into a folder.
+            root.cursor = root.current-item;
+        }
+    }
+    function reveal(row: int) {
+        if (row * root.row-height < -list.viewport-y) {
+            list.viewport-y = -(row * root.row-height);
+        } else if ((row + 1) * root.row-height
+            > list.visible-height - list.viewport-y) {
+            list.viewport-y = list.visible-height
+                - (row + 1) * root.row-height;
+        }
+    }
+    function move-to(row: int) {
+        if (root.model.length > 0) {
+            root.cursor = max(0, min(root.model.length - 1, row));
+            if (root.select-on-move) { root.choose(root.cursor); }
+            root.reveal(root.cursor);
+        }
+    }
+
+    VerticalLayout {
+        if root.columns: VerticalLayout {
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 16px;
+                height: 36px;
+                ColumnTitle {
+                    text: "#";
+                    width: 28px;
+                    horizontal-alignment: right;
+                }
+                ColumnTitle {
+                    text: "Title";
+                    preferred-width: 0px;
+                    horizontal-stretch: 2;
+                }
+                ColumnTitle {
+                    text: "Artist";
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                }
+                ColumnTitle {
+                    text: "Time";
+                    width: 56px;
+                    horizontal-alignment: right;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.rule; }
+        }
+        keys := FocusScope {
+            vertical-stretch: 1;
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow) {
+                    root.move-to(root.cursor - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.move-to(root.cursor + 1);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.move-to(root.cursor - root.page);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.move-to(root.cursor + root.page);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.move-to(0);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.move-to(root.model.length - 1);
+                    return accept;
+                }
+                if (event.text == "\n") {
+                    if (root.select-on-move && root.current-item >= 0) {
+                        root.activated(root.current-item);
+                    } else if (!root.select-on-move) {
+                        root.choose(root.cursor);
+                    }
+                    return accept;
+                }
+                if (event.text == " ") {
+                    root.space-pressed();
+                    return accept;
+                }
+                return reject;
+            }
+            list := ListView {
+                for item[row] in root.model: row-box := Rectangle {
+                    property <bool> is-current: row == root.current-item;
+                    property <bool> is-playing: row == root.playing-row;
+
+                    height: root.row-height;
+                    border-radius: 4px;
+                    border-width: row == root.cursor && keys.has-focus
+                        ? 1px : 0px;
+                    border-color: Theme.accent;
+                    background: self.is-current ? Theme.selected
+                        : touch.has-hover ? Theme.row-hover : transparent;
+
+                    accessible-role: list-item;
+                    accessible-label: item.label;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: self.is-current;
+                    accessible-item-index: row;
+                    accessible-action-default => { root.choose(row); }
+
+                    touch := TouchArea {
+                        clicked => {
+                            keys.focus();
+                            root.choose(row);
+                        }
+                        double-clicked => { root.activated(row); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: root.columns ? 16px : 10px;
+
+                        if item.icon != RowIcon.blank: Icon {
+                            outline: item.icon == RowIcon.artist
+                                ? Icons.artist
+                                : item.icon == RowIcon.album
+                                ? Icons.disc : Icons.folder;
+                            tint: row-box.is-current
+                                ? Theme.accent : Theme.text;
+                        }
+                        if root.columns: Rectangle {
+                            width: 28px;
+                            if row-box.is-playing: Icon {
+                                x: parent.width - self.width;
+                                size: 16px;
+                                solid: Icons.speaker;
+                                outline: Icons.waves;
+                                tint: Theme.accent;
+                            }
+                            if !row-box.is-playing: Label {
+                                text: item.number;
+                                width: 100%;
+                                color: Theme.muted;
+                                horizontal-alignment: right;
+                            }
+                        }
+                        Label {
+                            text: item.title;
+                            preferred-width: 0px;
+                            horizontal-stretch: 2;
+                            color: row-box.is-playing
+                                || (!root.columns && row-box.is-current)
+                                ? Theme.accent : Theme.text;
+                            font-weight: row-box.is-playing ? 600 : 400;
+                        }
+                        if root.columns: Label {
+                            text: item.artist;
+                            preferred-width: 0px;
+                            horizontal-stretch: 1;
+                            color: Theme.muted;
+                        }
+                        if root.columns: Label {
+                            text: item.time;
+                            width: 56px;
+                            color: Theme.muted;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Window
+// ---------------------------------------------------------------------------
 export component MainWindow inherits Window {
     title: "bangrs";
-    preferred-width: 800px;
-    preferred-height: 600px;
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 480px;
+    background: Theme.background;
 
     in-out property <bool> is-playing: false;
     in-out property <bool> is-paused: false;
-    // The combined button reads Pause, and Previous and Skip are enabled.
+    // The combined button shows Pause, and Previous and Skip are enabled.
     in-out property <bool> shows-pause: false;
     in-out property <bool> can-skip: false;
     in-out property <int>  current-track-id: -1;
     in-out property <int>  position-ms: 0;
-    in-out property <[StandardListViewItem]> tracks: [];
+    in-out property <[RowItem]> tracks: [];
     in-out property <string> error-banner: "";
     in-out property <int> selected-row: -1;
     in-out property <string> status: "";
@@ -27,15 +788,32 @@ export component MainWindow inherits Window {
 
     // The browser: the drill-down list on the left.
     in-out property <int> browse-mode: 0; // 0 = Folders, 1 = Artists
-    in-out property <[StandardListViewItem]> entries: [];
+    in-out property <[RowItem]> entries: [];
     in-out property <int> entry-row: -1;
     in-out property <bool> can-go-back: false;
-    // The library's formats. The box shows only when there are several.
+    // The library's formats. The radio row shows only when there are several.
     in-out property <[string]> formats: [];
     in-out property <string> format: "";
 
     // Whether a library is open, so Rescan has something to read.
     in-out property <bool> has-library: false;
+
+    // The playing track. An empty title means nothing is playing.
+    in-out property <string> now-title: "";
+    in-out property <string> now-subtitle: "";
+    in-out property <int> duration-ms: 0;
+    callback seek-requested(int); // the new position in ms, on release
+    in-out property <int> playing-row: -1; // row in `tracks`, or -1
+    
+    // Above the tracks. Empty when none are listed.
+    in-out property <string> album-title: "";
+    in-out property <string> album-artist: "";
+    in-out property <string> album-details: "";
+
+    in-out property <float> volume: 1.0;
+    in-out property <float> heard-volume: 1.0; // the last level above 0
+    callback volume-edited(float);   // while dragging, and for mute
+    callback volume-released(float); // saved
 
     callback pick-library();
     callback rescan();
@@ -45,127 +823,423 @@ export component MainWindow inherits Window {
     callback previous-clicked();
     callback skip-clicked();
     callback selection-changed(int); // row index, fires on every selection
-    callback track-activated(int);   // row index, fires only on explicit activation
+    callback track-activated(int);   // row index, fires only on play
     callback mode-chosen(int);       // 0 = Folders, 1 = Artists
     callback entry-opened(int);      // row of the entry list
     callback back-clicked();
     callback format-chosen(string);  // a label from `formats`
     callback download-artwork-toggled(bool);
 
-    VerticalBox {
-        HorizontalBox {
-            Button { text: "Pick Library"; clicked => { root.pick-library(); } }
-            Button {
-                text: "Rescan";
-                enabled: root.has-library;
-                clicked => { root.rescan(); }
-            }
-            Button {
-                text: "Previous";
-                enabled: root.can-skip;
-                clicked => { root.previous-clicked(); }
-            }
-            // Reads Pause while something plays, whatever row is selected.
-            // Otherwise Play starts the selected track, or resumes. With
-            // nothing selected it can only resume.
-            Button {
-                text: root.shows-pause ? "Pause" : "Play";
-                enabled: root.shows-pause || root.selected-row >= 0
-                    || root.is-paused;
-                clicked => {
-                    if (root.shows-pause) {
-                        root.pause-clicked();
-                    } else if (root.selected-row >= 0) {
-                        root.track-activated(root.selected-row);
-                    } else {
-                        root.play-clicked();
+    // 0 = System, 1 = Light, 2 = Dark.
+    in-out property <int> theme-mode <=> Theme.mode;
+    out property <bool> is-dark: Theme.dark;
+    callback theme-chosen(int);
+
+    in-out property <bool> sidebar-hidden: false;
+    callback sidebar-toggled(bool); // true = hidden
+
+    // The Play button, and Space in a list. Shows Pause while something
+    // plays, whatever row is selected. Otherwise Play starts the selected
+    // track, or resumes. With nothing selected it can only resume.
+    function play-pause() {
+        if (root.shows-pause) {
+            root.pause-clicked();
+        } else if (root.selected-row >= 0) {
+            root.track-activated(root.selected-row);
+        } else if (root.is-paused) {
+            root.play-clicked();
+        }
+    }
+    pure function clock(ms: int) -> string {
+        return floor(ms / 60000) + ":"
+            + (floor(mod(ms, 60000) / 1000) < 10 ? "0" : "")
+            + floor(mod(ms, 60000) / 1000);
+    }
+
+    // The level before a drag or key press, for unmuting after it ends at 0.
+    // A drag passes through very quiet levels, which aren't worth returning
+    // to.
+    property <float> grabbed-volume: 1.0;
+
+    function set-volume(level: float) {
+        if (level > 0) { root.heard-volume = level; }
+        root.volume = level;
+        root.volume-edited(level);
+    }
+
+    // Keeps the standard widgets (the scroll bars) on the same theme.
+    // `unknown` hands the choice back to the system.
+    function apply-theme() {
+        if (root.theme-mode == 1) {
+            Palette.color-scheme = ColorScheme.light;
+        } else if (root.theme-mode == 2) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+    init => {
+        if (root.theme-mode != 0) { root.apply-theme(); }
+    }
+    changed theme-mode => { root.apply-theme(); }
+
+    VerticalLayout {
+        // Library and settings.
+        Rectangle {
+            background: Theme.bar;
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 4px;
+                IconButton {
+                    label: root.sidebar-hidden
+                        ? "Show sidebar" : "Hide sidebar";
+                    outline: Icons.sidebar;
+                    clicked => {
+                        root.sidebar-hidden = !root.sidebar-hidden;
+                        root.sidebar-toggled(root.sidebar-hidden);
+                    }
+                }
+                FlatButton {
+                    text: "Pick Library";
+                    outline: Icons.folder;
+                    clicked => { root.pick-library(); }
+                }
+                FlatButton {
+                    text: "Rescan";
+                    outline: Icons.rescan;
+                    enabled: root.has-library;
+                    clicked => { root.rescan(); }
+                }
+                // Scan progress, then the scan summary. Not an error, so not
+                // red. It also fills the space in the middle.
+                Label {
+                    text: root.status;
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+                ToggleSwitch {
+                    text: "Download missing artwork";
+                    checked <=> root.download-artwork;
+                    toggled => {
+                        root.download-artwork-toggled(root.download-artwork);
+                    }
+                }
+                ThemeMenu {
+                    mode: root.theme-mode;
+                    chosen(mode) => {
+                        root.theme-mode = mode;
+                        root.theme-chosen(mode);
                     }
                 }
             }
-            Button {
-                text: "Skip";
-                enabled: root.can-skip;
-                clicked => { root.skip-clicked(); }
-            }
-            Button { text: "Stop";  clicked => { root.stop-clicked(); } }
-            // Keeps its space when empty.
-            Image {
-                source: root.playing-cover;
-                width: 48px;
-                height: 48px;
-                image-fit: contain;
-            }
-            Switch {
-                text: "Download missing artwork";
-                checked <=> root.download-artwork;
-                toggled => {
-                    root.download-artwork-toggled(root.download-artwork);
-                }
-            }
         }
-
-        // Scan progress, then the scan summary. Not an error, so not red.
-        if root.status != "": Text { text: root.status; }
+        Rectangle { height: 1px; background: Theme.edge; }
 
         if root.error-banner != "": Rectangle {
             background: #ff5555;
-            Text { text: root.error-banner; }
-        }
-
-        HorizontalBox {
-            VerticalBox {
-                HorizontalBox {
-                    Button {
-                        text: "Folders";
-                        primary: root.browse-mode == 0;
-                        clicked => { root.mode-chosen(0); }
-                    }
-                    Button {
-                        text: "Artists";
-                        primary: root.browse-mode == 1;
-                        clicked => { root.mode-chosen(1); }
-                    }
-                    Button {
-                        text: "Back";
-                        enabled: root.can-go-back;
-                        clicked => { root.back-clicked(); }
-                    }
-                }
-                StandardListView {
-                    model: root.entries;
-                    // Two-way, so Rust can clear the highlight after going
-                    // into an entry; a click on the same row then still fires.
-                    current-item <=> root.entry-row;
-                    current-item-changed(idx) => { root.entry-opened(idx); }
+            vertical-stretch: 0;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 20px;
+                padding-right: 20px;
+                Text {
+                    text: root.error-banner;
+                    color: #101010;
+                    font-size: 14px;
+                    wrap: word-wrap;
                 }
             }
-            VerticalBox {
-                if root.formats.length > 1: ComboBox {
-                    accessible-label: "Format";
-                    model: root.formats;
-                    current-value <=> root.format;
-                    selected(label) => { root.format-chosen(label); }
-                }
-                // The wrapper keeps the image's fixed width from limiting
-                // the whole column.
-                if root.shown-cover.width > 0: HorizontalLayout {
-                    alignment: start;
-                    horizontal-stretch: 1;
-                    Image {
-                        source: root.shown-cover;
-                        width: 128px;
-                        height: 128px;
-                        image-fit: contain;
-                        accessible-label: "Album cover";
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // The browser. Hidden, it keeps its scroll position, and Tab
+            // skips it. The inner width is fixed, so nothing inside is laid
+            // out again.
+            Rectangle {
+                width: root.sidebar-hidden ? 0px : 256px;
+                visible: !root.sidebar-hidden;
+                clip: true;
+                background: Theme.sidebar;
+                VerticalLayout {
+                    x: 0px;
+                    width: 256px;
+                    padding: 12px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        IconButton {
+                            label: "Back";
+                            outline: Icons.back;
+                            enabled: root.can-go-back;
+                            clicked => { root.back-clicked(); }
+                        }
+                        Rectangle {
+                            border-radius: 6px;
+                            background: Theme.well;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                padding: 2px;
+                                SegmentButton {
+                                    text: "Folders";
+                                    active: root.browse-mode == 0;
+                                    clicked => { root.mode-chosen(0); }
+                                }
+                                SegmentButton {
+                                    text: "Artists";
+                                    active: root.browse-mode == 1;
+                                    clicked => { root.mode-chosen(1); }
+                                }
+                            }
+                        }
+                    }
+                    RowList {
+                        label: root.browse-mode == 0 ? "Folders" : "Artists";
+                        model: root.entries;
+                        // Two-way, so Rust can clear the highlight after
+                        // going into an entry. The same row can then be
+                        // clicked again.
+                        current-item <=> root.entry-row;
+                        current-item-changed(row) => { root.entry-opened(row); }
+                        space-pressed => { root.play-pause(); }
                     }
                 }
-                StandardListView {
+            }
+            Rectangle {
+                width: root.sidebar-hidden ? 0px : 1px;
+                background: Theme.edge;
+            }
+
+            // Tracks.
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 12px;
+                spacing: 12px;
+
+                if root.shown-cover.width > 0 || root.album-title != ""
+                    || root.formats.length > 1:
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    spacing: 20px;
+                    if root.shown-cover.width > 0: Image {
+                        source: root.shown-cover;
+                        width: 144px;
+                        height: 144px;
+                        image-fit: contain;
+                        accessible-role: image;
+                        accessible-label: "Album cover";
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        horizontal-stretch: 1;
+                        spacing: 6px;
+                        Text {
+                            text: root.album-title;
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 700;
+                            // On one line, so that a long title can't push the
+                            // player bar out of a small window.
+                            overflow: elide;
+                        }
+                        if root.album-artist != "": Label { text: root.album-artist; }
+                        if root.album-details != "": Label {
+                            text: root.album-details;
+                            color: Theme.muted;
+                        }
+                        // Format, always on one line. It goes below the text:
+                        // beside it, the smallest window has no room.
+                        if root.formats.length > 1: HorizontalLayout {
+                            alignment: start;
+                            spacing: 20px;
+                            for name in root.formats: RadioOption {
+                                text: name;
+                                selected: name == root.format;
+                                clicked => {
+                                    if (root.format != name) {
+                                        root.format = name;
+                                        root.format-chosen(name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                RowList {
+                    label: "Tracks";
                     model: root.tracks;
+                    columns: true;
+                    playing-row: root.playing-row;
+                    select-on-move: true;
                     // Two-way, so Rust clearing selected-row also clears
                     // the highlight.
                     current-item <=> root.selected-row;
-                    current-item-changed(idx) => {
-                        root.selection-changed(idx);
+                    current-item-changed(row) => {
+                        root.selection-changed(row);
+                    }
+                    activated(row) => { root.track-activated(row); }
+                    space-pressed => { root.play-pause(); }
+                }
+            }
+        }
+
+        // Player bar. The two outer columns have the same minimum and share
+        // the rest equally, which keeps the buttons centered.
+        Rectangle { height: 1px; background: Theme.rule; }
+        Rectangle {
+            background: Theme.deck;
+            vertical-stretch: 0;
+            min-height: 96px;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 24px;
+
+                HorizontalLayout {
+                    preferred-width: 0px;
+                    horizontal-stretch: 10;
+                    min-width: 168px; // the mute button and the volume
+                    spacing: 12px;
+                    // Keeps its space when empty.
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 56px;
+                            height: 56px;
+                            border-radius: 4px;
+                            background: Theme.selected;
+                            clip: true;
+                            if root.playing-cover.width <= 0: Icon {
+                                size: 28px;
+                                outline: Icons.disc;
+                                tint: Theme.muted;
+                            }
+                            Image {
+                                source: root.playing-cover;
+                                width: 56px;
+                                height: 56px;
+                                image-fit: contain;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: root.now-title != "" ? root.now-title
+                                : root.is-playing ? "Playing"
+                                : root.is-paused ? "Paused" : "Stopped";
+                            font-weight: 600;
+                        }
+                        if root.now-subtitle != "": Label {
+                            text: root.now-subtitle;
+                            font-size: 13px;
+                            color: Theme.muted;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    preferred-width: 0px;
+                    horizontal-stretch: 17;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        IconButton {
+                            label: "Previous";
+                            solid: Icons.previous;
+                            enabled: root.can-skip;
+                            clicked => { root.previous-clicked(); }
+                        }
+                        IconButton {
+                            primary: true;
+                            diameter: 52px;
+                            icon-size: 26px;
+                            label: root.shows-pause ? "Pause" : "Play";
+                            solid: root.shows-pause ? Icons.pause : Icons.play;
+                            enabled: root.shows-pause || root.selected-row >= 0
+                                || root.is-paused;
+                            clicked => { root.play-pause(); }
+                        }
+                        IconButton {
+                            label: "Stop";
+                            solid: Icons.stop;
+                            clicked => { root.stop-clicked(); }
+                        }
+                        IconButton {
+                            label: "Skip";
+                            solid: Icons.skip;
+                            enabled: root.can-skip;
+                            clicked => { root.skip-clicked(); }
+                        }
+                    }
+                    if root.duration-ms > 0: HorizontalLayout {
+                        spacing: 12px;
+                        Label {
+                            // Follows the thumb during a drag.
+                            text: root.clock(
+                                round(seek-bar.shown * root.duration-ms));
+                            width: 48px;
+                            font-size: 13px;
+                            color: Theme.muted;
+                            horizontal-alignment: right;
+                        }
+                        seek-bar := AccentSlider {
+                            label: "Seek";
+                            value: root.position-ms / root.duration-ms;
+                            released(part) => {
+                                root.position-ms = round(part * root.duration-ms);
+                                root.seek-requested(root.position-ms);
+                            }
+                        }
+                        Label {
+                            text: root.clock(root.duration-ms);
+                            width: 48px;
+                            font-size: 13px;
+                            color: Theme.muted;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    preferred-width: 0px;
+                    horizontal-stretch: 10;
+                    min-width: 168px; // the mute button and the volume
+                    alignment: end;
+                    spacing: 4px;
+                    IconButton {
+                        label: root.volume > 0 ? "Mute" : "Unmute";
+                        solid: Icons.speaker;
+                        outline: root.volume > 0 ? Icons.waves : Icons.muted;
+                        clicked => {
+                            root.set-volume(root.volume > 0 ? 0 : root.heard-volume);
+                        }
+                    }
+                    AccentSlider {
+                        preferred-width: 120px;
+                        label: "Volume";
+                        value: root.volume;
+                        grabbed => { root.grabbed-volume = root.heard-volume; }
+                        edited(level) => { root.set-volume(level); }
+                        released(level) => {
+                            if (level <= 0) { root.heard-volume = root.grabbed-volume; }
+                            root.volume-released(level);
+                        }
                     }
                 }
             }

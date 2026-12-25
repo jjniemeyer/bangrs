@@ -30,6 +30,9 @@ pub struct Track {
     pub cover: Option<Cover>,
     /// The MusicBrainz release in the file's tag, for finding a cover.
     pub release: Option<ReleaseId>,
+    /// The year the album first came out, else the year of this release.
+    /// `None` also means "not read yet", in a library saved before 0.4.2.
+    pub year: Option<u16>,
 }
 
 /// How a file's audio is coded, read from the file's content rather than
@@ -72,6 +75,8 @@ impl AudioFormat {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackRow {
     pub id: TrackId,
+    /// The number in the file's tag.
+    pub number: Option<u32>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -82,6 +87,7 @@ impl From<&Track> for TrackRow {
     fn from(t: &Track) -> Self {
         TrackRow {
             id: t.id,
+            number: t.track_number,
             title: t.title.clone(),
             artist: t.artist.clone().unwrap_or_default(),
             album: t.album.clone().unwrap_or_default(),
@@ -155,6 +161,7 @@ mod tests {
             format: AudioFormat::MP3,
             cover: None,
             release: None,
+            year: None,
         }
     }
 
