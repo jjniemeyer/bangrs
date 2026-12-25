@@ -5,6 +5,7 @@ use slint::{Model, ModelRc};
 fn row(id: u64, artist: &str, title: &str) -> TrackRow {
     TrackRow {
         id: TrackId(id),
+        number: None,
         title: title.to_string(),
         artist: artist.to_string(),
         album: String::new(),
@@ -101,4 +102,27 @@ fn downcast_via_model_rc_succeeds() {
     // downcast silently returns None and apply_library would never update the list.
     let model_rc = ModelRc::from(TrackListModel::new());
     assert!(model_rc.as_any().downcast_ref::<TrackListModel>().is_some());
+}
+
+#[test]
+fn rows_carry_number_title_artist_and_time() {
+    let view = |duration_ms| {
+        TrackListModel::project(&TrackRow {
+            number: Some(7),
+            duration_ms,
+            ..row(1, "The Band", "The Song")
+        })
+    };
+    let v = view(185_999);
+    assert_eq!(
+        [v.number, v.title, v.artist, v.time],
+        ["7", "The Song", "The Band", "3:05"]
+    );
+    assert_eq!(view(3_665_000).time, "61:05");
+}
+
+#[test]
+fn a_track_without_a_number_shows_none() {
+    let v = TrackListModel::project(&row(1, "The Band", "The Song"));
+    assert_eq!(v.number, "");
 }

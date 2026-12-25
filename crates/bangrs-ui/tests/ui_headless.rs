@@ -7,9 +7,10 @@ use bangrs_audio::Command;
 use bangrs_core::{AudioFormat, Change, Cover, Event, ReleaseId, Track, TrackId, ViewModel};
 use bangrs_ui::artwork::{Artwork, Setting};
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects};
-use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, wire_window};
+use bangrs_ui::{MainWindow, PlayerHandle, TrackListModel, restore_settings, wire_window};
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, Model};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -96,6 +97,11 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::saving_in(None)
+    }
+
+    /// Settings are kept in `dir`, or nowhere.
+    fn saving_in(dir: Option<&Path>) -> Self {
         // Errors only if a platform is already set, which is fine.
         let _ = std::panic::catch_unwind(i_slint_backend_testing::init_no_event_loop);
         let window = MainWindow::new().unwrap();
@@ -121,8 +127,10 @@ impl Harness {
                 online: Default::default(),
                 setting: Setting(None),
             },
+            settings: Settings::new(dir),
         });
         wire_window(&window, fx.clone());
+        restore_settings(&window, &fx.settings);
         Self {
             window,
             fx,
@@ -936,4 +944,184 @@ fn an_update_keeps_the_highlight_on_the_playing_track() {
     assert_eq!(h.window.get_selected_row(), 0);
     assert_eq!(h.window.get_status(), "6 tracks (1 new)");
     assert!(h.fx.vm.lock().unwrap().is_playing);
+}
+
+// ----- playerUI A -----
+
+use bangrs_ui::settings::{Settings, Theme};
+use slint::SharedString;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+
+impl Harness {
+    /// Click with the mouse, which also gives a list the focus.
+    fn press(&self, label: &str) {
+        let found = self.find(label);
+        assert!(!found.is_empty(), "no element labelled {label:?}");
+        found[0].mock_single_click(PointerEventButton::Left);
+    }
+
+    fn key(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Let `changed` callbacks run, as the event loop would.
+    fn settle(&self) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+    }
+
+    /// Choose from the theme menu, which reads `now` at the moment.
+    fn choose_theme(&self, now: &str, next: &str) {
+        self.click(&format!("Theme: {now}"));
+        self.click(next);
+        self.settle();
+    }
+
+    /// Three tracks, a0 to a2, listed at once.
+    fn load_album(&self) {
+        self.fx.apply_library("/a".into(), album(0, "a"), 0);
+        self.sent();
+    }
+}
+
+#[test]
+fn the_theme_follows_the_system_at_first() {
+    // The test backend reports no preference, which counts as light.
+    let h = Harness::new();
+    assert_eq!(h.window.get_theme_mode(), 0);
+    assert!(!h.window.get_is_dark());
+    assert_eq!(h.find("Theme: System").len(), 1);
+}
+
+#[test]
+fn choosing_a_theme_changes_and_saves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    h.choose_theme("System", "Dark");
+    assert!(h.window.get_is_dark());
+    assert_eq!(h.fx.settings.theme(), Theme::Dark);
+
+    let next = Harness::saving_in(Some(dir.path()));
+    assert!(next.window.get_is_dark(), "restored at the next launch");
+}
+
+#[test]
+fn choosing_system_forgets_the_saved_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("theme"), "dark").unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    assert!(h.window.get_is_dark());
+    h.choose_theme("Dark", "System");
+    assert!(!h.window.get_is_dark());
+    assert_eq!(h.fx.settings.theme(), Theme::System);
+}
+
+#[test]
+fn the_theme_menu_works_from_the_keyboard() {
+    let h = Harness::new();
+    h.click("Theme: System");
+    [Key::DownArrow, Key::DownArrow]
+        .into_iter()
+        .for_each(|k| h.key(k));
+    h.key(Key::Return);
+    h.settle();
+    assert_eq!(h.window.get_theme_mode(), 2);
+    assert!(h.find("Light").is_empty(), "the menu has closed");
+
+    h.click("Theme: Dark");
+    assert!(!h.find("Light").is_empty());
+    h.key(Key::Escape);
+    assert!(h.find("Light").is_empty());
+    assert_eq!(h.window.get_theme_mode(), 2, "Escape changes nothing");
+}
+
+#[test]
+fn hiding_the_sidebar_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::saving_in(Some(dir.path()));
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert!(h.fx.settings.hide_sidebar.is_on());
+
+    let next = Harness::saving_in(Some(dir.path()));
+    next.click("Show sidebar");
+    assert!(!next.window.get_sidebar_hidden());
+    assert!(!next.fx.settings.hide_sidebar.is_on());
+}
+
+#[test]
+fn the_open_album_survives_hiding_the_sidebar() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.click("Cream");
+    h.click("Gears");
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert_eq!(h.rows(), ["Cream — g1", "Cream — g2"]);
+    h.click("Show sidebar");
+    assert_eq!(h.entries(), ["Fresh", "Gears"]);
+    assert_eq!(h.window.get_entry_row(), 1);
+}
+
+#[test]
+fn the_status_shows_while_the_sidebar_is_hidden() {
+    let h = Harness::new();
+    h.load_album();
+    h.click("Hide sidebar");
+    assert!(h.window.get_sidebar_hidden());
+    assert!(h.find("3 tracks")[0].size().width > 0.0);
+}
+
+#[test]
+fn enter_plays_the_highlighted_row() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(Key::Return);
+    assert_eq!(h.plays(), vec![1]);
+}
+
+#[test]
+fn space_pauses_and_resumes() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(" ");
+    assert_eq!(h.plays(), vec![1]);
+    h.event(started(1));
+    h.key(" ");
+    assert_eq!(h.sent(), [Command::Pause]);
+    h.event(Event::PlaybackPaused);
+    h.key(" ");
+    assert_eq!(h.sent(), [Command::Resume]);
+}
+
+#[test]
+fn home_and_end_reach_both_ends_of_the_list() {
+    let h = Harness::new();
+    h.load_album();
+    h.press("a1");
+    h.key(Key::End);
+    assert_eq!((h.window.get_selected_row(), h.vm_selected_row()), (2, 2));
+    h.key(Key::Home);
+    assert_eq!((h.window.get_selected_row(), h.vm_selected_row()), (0, 0));
+}
+
+#[test]
+fn arrows_pass_a_folder_and_enter_opens_it() {
+    // Cream is a folder, and Zappa/Sheik an album.
+    let h = Harness::new();
+    h.load_shelf();
+    h.press("Zappa/Sheik");
+    h.key(Key::UpArrow);
+    assert_eq!(h.entries(), ["Cream", "Zappa/Sheik"], "only outlined");
+    assert_eq!(h.rows(), ["Zappa — s1"]);
+    h.key(Key::Return);
+    assert_eq!(h.entries(), ["Fresh", "Gears"]);
+    h.key(Key::DownArrow);
+    h.key(Key::DownArrow);
+    h.key(Key::Return);
+    assert_eq!(h.rows(), ["Cream — g1", "Cream — g2"]);
 }

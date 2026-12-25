@@ -11,7 +11,7 @@ use crate::artwork::Artwork;
 use crate::handlers::{ActivationHandler, CommandSink, SelectionHandler, wire_handlers};
 use bangrs_audio::Event;
 use bangrs_core::{
-    Change, Cover, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary,
+    Change, Cover, EntryKind, Library, ReleaseId, Step, Track, TrackId, ViewModel, scan_summary,
     update_summary,
 };
 use camino::Utf8PathBuf;
@@ -104,6 +104,7 @@ pub struct MainSideEffects {
     pub window_weak: slint::Weak<crate::MainWindow>,
     pub covers: Mutex<WindowCovers>,
     pub artwork: Artwork,
+    pub settings: crate::settings::Settings,
 }
 
 impl MainSideEffects {
@@ -232,6 +233,11 @@ pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
     {
         m.replace_all(&vm.tracks);
     }
+    let icon = match vm.nav.entry_kind() {
+        EntryKind::Folder => crate::RowIcon::Folder,
+        EntryKind::Artist => crate::RowIcon::Artist,
+        EntryKind::Album => crate::RowIcon::Album,
+    };
     let entries: Vec<crate::RowItem> = vm
         .nav
         .entries(&vm.catalog)
@@ -239,7 +245,7 @@ pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
         .map(|name| crate::RowItem {
             title: name.as_str().into(),
             label: name.into(),
-            icon: crate::RowIcon::Folder,
+            icon,
             ..Default::default()
         })
         .collect();

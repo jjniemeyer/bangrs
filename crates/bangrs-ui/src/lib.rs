@@ -5,6 +5,7 @@ pub mod handlers;
 pub mod library_work;
 pub mod pick_state;
 pub mod picker;
+pub mod settings;
 pub mod side_effects;
 pub mod track_list_model;
 pub mod wire;
@@ -13,7 +14,7 @@ pub use handle::PlayerHandle;
 pub use library_work::{LibraryWork, on_pick_library, open_last, rescan};
 pub use pick_state::PickState;
 pub use track_list_model::TrackListModel;
-pub use wire::wire_window;
+pub use wire::{restore_settings, wire_window};
 
 slint::include_modules!();
 

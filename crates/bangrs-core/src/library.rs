@@ -72,6 +72,8 @@ impl AudioFormat {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrackRow {
     pub id: TrackId,
+    /// The number in the file's tag.
+    pub number: Option<u32>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -82,6 +84,7 @@ impl From<&Track> for TrackRow {
     fn from(t: &Track) -> Self {
         TrackRow {
             id: t.id,
+            number: t.track_number,
             title: t.title.clone(),
             artist: t.artist.clone().unwrap_or_default(),
             album: t.album.clone().unwrap_or_default(),

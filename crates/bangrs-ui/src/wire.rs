@@ -3,6 +3,7 @@
 //! wiring the app runs.
 
 use crate::MainWindow;
+use crate::settings::Settings;
 use crate::side_effects::MainSideEffects;
 use bangrs_core::{BrowseMode, Step};
 use std::sync::Arc;
@@ -65,4 +66,10 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
         fx.navigate(Step::Format(label.to_string()));
         fx.send_around();
     });
+}
+
+/// Put the saved choices in the window. Called before it opens.
+pub fn restore_settings(window: &MainWindow, settings: &Settings) {
+    window.set_theme_mode(settings.theme().index());
+    window.set_sidebar_hidden(settings.hide_sidebar.is_on());
 }

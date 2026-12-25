@@ -5,9 +5,11 @@ use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
+use bangrs_ui::settings::Settings;
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
 use bangrs_ui::{
-    LibraryWork, MainWindow, PickState, bind, on_pick_library, open_last, rescan, wire_window,
+    LibraryWork, MainWindow, PickState, bind, on_pick_library, open_last, rescan, restore_settings,
+    wire_window,
 };
 use slint::ComponentHandle;
 use std::sync::atomic::AtomicBool;
@@ -40,6 +42,8 @@ fn main() -> anyhow::Result<()> {
         last: dirs.as_ref().map(|d| d.config_dir().join("last-library")),
     };
     let covers = dirs.as_ref().map(|d| d.cache_dir().join("covers"));
+    let settings = Settings::new(dirs.as_ref().map(|d| d.config_dir()));
+    restore_settings(&window, &settings);
     let setting = Setting(dirs.map(|d| d.config_dir().join("download-artwork")));
     let online = Arc::new(AtomicBool::new(setting.is_on()));
     window.set_download_artwork(setting.is_on());
@@ -56,6 +60,7 @@ fn main() -> anyhow::Result<()> {
             online: online.clone(),
             setting,
         },
+        settings,
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
     wire_window(&window, main_fx.clone());

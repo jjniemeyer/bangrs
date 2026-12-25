@@ -1,8 +1,8 @@
 //! The browser's drill-down navigation and selection, without a window.
 
 use bangrs_core::{
-    AudioFormat, BrowseMode, Catalog, Change, Event, Library, Nav, Step, Track, TrackId, ViewModel,
-    update_summary,
+    AudioFormat, BrowseMode, Catalog, Change, EntryKind, Event, Library, Nav, Step, Track, TrackId,
+    ViewModel, update_summary,
 };
 use camino::Utf8Path;
 use std::sync::Arc;
@@ -566,4 +566,15 @@ fn the_summary_lists_what_changed() {
         "10 tracks, 1 files skipped (2 changed)"
     );
     assert_eq!(update_summary(10, 0, Change::default()), "10 tracks");
+}
+
+#[test]
+fn entries_are_folders_artists_or_albums() {
+    let cat = catalog();
+    let kind = |steps: &[Step]| walk(&cat, steps).entry_kind();
+    let artists = Step::Mode(BrowseMode::Artists);
+    assert_eq!(kind(&[]), EntryKind::Folder);
+    assert_eq!(kind(&[Step::Open(0)]), EntryKind::Folder);
+    assert_eq!(kind(std::slice::from_ref(&artists)), EntryKind::Artist);
+    assert_eq!(kind(&[artists, Step::Open(0)]), EntryKind::Album);
 }

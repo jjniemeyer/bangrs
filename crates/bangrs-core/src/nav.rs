@@ -19,6 +19,14 @@ pub enum BrowseMode {
     Artists,
 }
 
+/// What the entries at the current level are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    Folder,
+    Artist,
+    Album,
+}
+
 /// One entry in the drill-down list. An entry with children is opened by
 /// going into it; one without is a leaf whose tracks are shown.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -177,6 +185,10 @@ impl Nav {
                 }
             }
         }
+    }
+
+    pub fn entry_kind(&self) -> EntryKind {
+        EntryKind::Folder
     }
 
     /// Labels of the entries at the current level.
