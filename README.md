@@ -57,9 +57,9 @@ cargo run --release -p bangrs-ui    # release build (takes a while; Slint's dep 
 | Enter | Play | Open |
 | Space | Play or pause | Play or pause |
 
-bangrs remembers the theme and the sidebar.
+bangrs remembers the theme, the sidebar and the volume.
 
-With the focus on the bar, Left and Right move by 5%.
+With the focus on the bar or the volume, Left and Right move by 5%.
 
 ## Your library
 
