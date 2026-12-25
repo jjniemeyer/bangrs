@@ -6,7 +6,7 @@
 
 use crate::library::{AudioFormat, Track, TrackId};
 use camino::Utf8Path;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Track ids per format, each list in disc and track order with copies
 /// hidden.
@@ -50,6 +50,20 @@ pub fn choose(
         .filter(|f| formats.contains_key(f))
         .or_else(|| most_tracks(formats.iter()))
         .map(|f| (f, formats[&f].as_slice()))
+}
+
+/// The text above the track list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Heading {
+    pub title: String,
+    pub artist: String,
+    pub details: String,
+}
+
+/// The heading for the listed tracks. `None` when none are listed.
+/// `found` holds years read after the scan.
+pub fn heading(_tracks: &[&Track], _found: &HashMap<TrackId, Option<u16>>) -> Option<Heading> {
+    None
 }
 
 /// Group tracks into albums, in artist then title order.

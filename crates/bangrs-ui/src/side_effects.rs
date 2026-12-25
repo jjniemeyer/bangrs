@@ -16,6 +16,7 @@ use bangrs_core::{
 };
 use camino::Utf8PathBuf;
 use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -105,6 +106,8 @@ pub struct MainSideEffects {
     pub covers: Mutex<WindowCovers>,
     pub artwork: Artwork,
     pub settings: crate::settings::Settings,
+    /// Albums whose years are missing go to the thread in `years.rs`.
+    pub years: mpsc::Sender<Vec<(TrackId, Utf8PathBuf)>>,
 }
 
 impl MainSideEffects {
@@ -183,6 +186,10 @@ impl MainSideEffects {
             self.refresh(&w, &vm);
         }
     }
+
+    /// Years from the thread. Runs on the UI thread, like
+    /// `cover_arrived`.
+    pub fn years_arrived(&self, _found: HashMap<TrackId, Option<u16>>) {}
 
     /// The switch. Turning it on also asks for the open album's cover.
     pub fn set_download_artwork(&self, on: bool) {

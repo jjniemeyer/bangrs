@@ -31,6 +31,7 @@ fn track(id: u64, name: &str) -> Track {
         format: AudioFormat::MP3,
         cover: None,
         release: None,
+        year: None,
     }
 }
 

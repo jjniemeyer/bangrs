@@ -1,7 +1,7 @@
 use crate::cover::{Covers, cover_of};
 use crate::error::ScanError;
 use bangrs_core::{AudioFormat, ReleaseId, Track, TrackId};
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use lofty::file::AudioFile;
 use lofty::file::{FileType, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
@@ -130,7 +130,13 @@ fn probe(
         release: tag
             .and_then(|t| t.get_string(ItemKey::MusicBrainzReleaseId))
             .and_then(ReleaseId::parse),
+        year: None,
     })
+}
+
+/// Only the year of one file. `None` if it has none or can't be read.
+pub fn read_year(_path: &Utf8Path) -> Option<u16> {
+    None
 }
 
 /// The format of a file as lofty detected it from its content. An `.ogg`

@@ -32,6 +32,7 @@ fn tr(id: u64, title: &str) -> Track {
         format: AudioFormat::MP3,
         cover: None,
         release: None,
+        year: None,
     }
 }
 
@@ -93,6 +94,8 @@ struct Harness {
     commands: mpsc::Receiver<Command>,
     /// The covers asked for. No worker runs.
     requests: mpsc::Receiver<ReleaseId>,
+    /// The files whose years were asked for. No thread runs.
+    years: mpsc::Receiver<Vec<(TrackId, camino::Utf8PathBuf)>>,
 }
 
 impl Harness {
@@ -116,6 +119,7 @@ impl Harness {
             track_ids: vec![],
         }));
         let (cover_tx, requests) = mpsc::channel();
+        let (years_tx, years) = mpsc::channel();
         let fx = Arc::new(MainSideEffects {
             link,
             vm: Arc::new(Mutex::new(ViewModel::default())),
@@ -128,6 +132,7 @@ impl Harness {
                 setting: Setting(None),
             },
             settings: Settings::new(dir),
+            years: years_tx,
         });
         wire_window(&window, fx.clone());
         restore_settings(&window, &fx.settings);
@@ -136,6 +141,7 @@ impl Harness {
             fx,
             commands,
             requests,
+            years,
         }
     }
 
@@ -1124,4 +1130,82 @@ fn arrows_pass_a_folder_and_enter_opens_it() {
     h.key(Key::DownArrow);
     h.key(Key::Return);
     assert_eq!(h.rows(), ["Cream — g1", "Cream — g2"]);
+}
+
+// ----- playerUI B -----
+
+use std::collections::HashMap;
+
+impl Harness {
+    /// The tracks whose years were asked for, one list per request.
+    fn years_asked(&self) -> Vec<Vec<u64>> {
+        self.years
+            .try_iter()
+            .map(|files| files.into_iter().map(|(id, _)| id.0).collect())
+            .collect()
+    }
+
+    fn open_gears(&self) {
+        self.click("Cream");
+        self.click("Gears");
+    }
+}
+
+/// What the thread reports for Gears' two tracks.
+fn gears_years(year: Option<u16>) -> HashMap<TrackId, Option<u16>> {
+    [2, 3].map(|id| (TrackId(id), year)).into()
+}
+
+#[test]
+fn opening_an_album_asks_for_its_missing_years() {
+    let h = Harness::new();
+    let tracks = shelf()
+        .into_iter()
+        .map(|t| Track {
+            year: (t.id.0 == 2).then_some(1972),
+            ..t
+        })
+        .collect();
+    h.fx.apply_library("/m".into(), tracks, 0);
+    h.open_gears();
+    assert_eq!(h.years_asked(), [[3]], "track 2 has a year");
+}
+
+#[test]
+fn an_album_is_read_for_years_only_once() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    assert_eq!(h.years_asked(), [[2, 3]]);
+    h.fx.years_arrived(gears_years(None));
+    h.click("Fresh");
+    h.click("Gears");
+    assert_eq!(h.years_asked(), [[1]], "only Fresh is new");
+}
+
+#[test]
+fn a_year_that_arrives_late_shows_in_the_heading() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    assert_eq!(h.window.get_album_title(), "Gears");
+    assert_eq!(h.window.get_album_artist(), "Cream");
+    assert_eq!(h.window.get_album_details(), "2 tracks · 1 min");
+    h.fx.years_arrived(gears_years(Some(1972)));
+    assert_eq!(h.window.get_album_details(), "1972 · 2 tracks · 1 min");
+}
+
+#[test]
+fn the_bar_shows_the_title_and_length() {
+    let h = Harness::new();
+    assert!(h.find("Seek").is_empty(), "no bar while stopped");
+    h.play_vorbis();
+    assert_eq!(h.window.get_now_title(), "v1");
+    assert_eq!(h.window.get_now_subtitle(), "A — X");
+    assert_eq!(h.window.get_duration_ms(), 1000);
+    assert_eq!(h.window.get_playing_row(), 0);
+    assert_eq!(h.find("Seek").len(), 1);
+    h.event(Event::PlaybackStopped);
+    assert_eq!(h.window.get_now_title(), "");
+    assert!(h.find("Seek").is_empty());
 }

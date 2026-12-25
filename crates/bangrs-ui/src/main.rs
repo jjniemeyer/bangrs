@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
     let online = Arc::new(AtomicBool::new(setting.is_on()));
     window.set_download_artwork(setting.is_on());
     let (requests, asked) = mpsc::channel();
+    let (years, _albums) = mpsc::channel();
 
     let main_fx = Arc::new(MainSideEffects {
         link: link.clone(),
@@ -61,6 +62,7 @@ fn main() -> anyhow::Result<()> {
             setting,
         },
         settings,
+        years,
     });
     let side_effects: Arc<dyn UiSideEffects> = main_fx.clone();
     wire_window(&window, main_fx.clone());

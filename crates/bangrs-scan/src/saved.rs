@@ -170,6 +170,7 @@ fn saved_track(t: &Track, covers: &Covers) -> SavedTrack {
         format,
         cover,
         release,
+        year: _,
     } = t;
     let key = |c: &Cover| {
         covers
@@ -227,6 +228,7 @@ fn entry(f: SavedFile, scanner: &dyn Scanner, covers: &Covers) -> Option<Entry> 
             format: AudioFormat::from_label(&t.format)?,
             cover,
             release: t.release.as_deref().and_then(ReleaseId::parse),
+            year: None,
         }),
     })
 }

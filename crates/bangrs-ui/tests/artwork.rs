@@ -54,6 +54,7 @@ fn dropping_the_side_effects_ends_the_worker() {
             setting: Setting(None),
         },
         settings: Settings::new(None),
+        years: mpsc::channel().0,
     });
     let worker = CoverWorker {
         cache: DiskCache::new(None),

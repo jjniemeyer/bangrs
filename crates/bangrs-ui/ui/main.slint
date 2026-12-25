@@ -697,6 +697,17 @@ export component MainWindow inherits Window {
     // Whether a library is open, so Rescan has something to read.
     in-out property <bool> has-library: false;
 
+    // The playing track. An empty title means nothing is playing.
+    in-out property <string> now-title: "";
+    in-out property <string> now-subtitle: "";
+    in-out property <int> duration-ms: 0;
+    in-out property <int> playing-row: -1; // row in `tracks`, or -1
+    
+    // Above the tracks. Empty when none are listed.
+    in-out property <string> album-title: "";
+    in-out property <string> album-artist: "";
+    in-out property <string> album-details: "";
+
     callback pick-library();
     callback rescan();
     callback play-clicked();

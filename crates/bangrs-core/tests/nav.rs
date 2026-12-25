@@ -18,6 +18,7 @@ fn t(id: u64, dir: &str, artist: &str, album: &str, n: u32) -> Track {
         path: Utf8Path::new("/m").join(dir).join(format!("{id}.mp3")),
         cover: None,
         release: None,
+        year: None,
         title: format!("t{id}"),
         artist: Some(artist.into()),
         album: Some(album.into()),
