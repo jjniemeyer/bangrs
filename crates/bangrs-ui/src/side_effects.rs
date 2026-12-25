@@ -15,10 +15,7 @@ use bangrs_core::{
     update_summary,
 };
 use camino::Utf8PathBuf;
-use slint::{
-    Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, StandardListViewItem,
-    VecModel,
-};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -226,7 +223,7 @@ impl MainSideEffects {
 }
 
 /// Copy the browser's state into the window: both lists, their
-/// highlights, Back, the view switch and the format box.
+/// highlights, Back, the view switch and the formats.
 pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
     if let Some(m) = w
         .get_tracks()
@@ -235,11 +232,16 @@ pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
     {
         m.replace_all(&vm.tracks);
     }
-    let entries: Vec<StandardListViewItem> = vm
+    let entries: Vec<crate::RowItem> = vm
         .nav
         .entries(&vm.catalog)
         .into_iter()
-        .map(|e| SharedString::from(e).into())
+        .map(|name| crate::RowItem {
+            title: name.as_str().into(),
+            label: name.into(),
+            icon: crate::RowIcon::Folder,
+            ..Default::default()
+        })
         .collect();
     w.set_entries(ModelRc::new(VecModel::from(entries)));
     // Setting these from Rust fires no callback (they are two-way bound to

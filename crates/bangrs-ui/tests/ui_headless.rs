@@ -177,7 +177,7 @@ impl Harness {
         let m = self.window.get_entries();
         (0..m.row_count())
             .filter_map(|i| m.row_data(i))
-            .map(|item| item.text.to_string())
+            .map(|item| item.label.to_string())
             .collect()
     }
 
@@ -186,7 +186,7 @@ impl Harness {
         let m = self.window.get_tracks();
         (0..m.row_count())
             .filter_map(|i| m.row_data(i))
-            .map(|item| item.text.to_string())
+            .map(|item| item.label.to_string())
             .collect()
     }
 
@@ -390,28 +390,31 @@ fn paused_play_without_highlight_resumes() {
 // ----- Slice C: formats -----
 
 #[test]
-fn format_box_hidden_with_one_format() {
+fn format_buttons_are_hidden_with_one_format() {
     let h = Harness::new();
     h.load_shelf();
-    assert!(h.find("Format").is_empty());
+    assert!(h.find("Format: MP3").is_empty());
 }
 
 #[test]
-fn format_box_lists_formats_and_starts_on_the_most_common() {
+fn format_buttons_start_on_the_most_common() {
     let h = Harness::new();
     h.fx.apply_library("/m".into(), two_formats(), 0);
-    let combo = h.find("Format");
-    assert_eq!(combo.len(), 1);
-    assert_eq!(combo[0].accessible_value().as_deref(), Some("Vorbis"));
-    let formats: Vec<String> = h
-        .window
-        .get_formats()
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(formats, ["MP3", "Vorbis"]);
+    let checked = |label: &str| h.find(label).iter().find_map(|e| e.accessible_checked());
+    assert_eq!(checked("Format: MP3"), Some(false));
+    assert_eq!(checked("Format: Vorbis"), Some(true));
     h.click("X");
     assert_eq!(h.rows(), ["A — v1", "A — v2", "A — v3"]);
+}
+
+#[test]
+fn a_format_button_switches_the_album() {
+    let h = Harness::new();
+    h.fx.apply_library("/m".into(), two_formats(), 0);
+    h.click("X");
+    h.click("Format: MP3");
+    assert_eq!(h.window.get_format(), "MP3");
+    assert_eq!(h.rows(), ["A — m1", "A — m2"]);
 }
 
 #[test]

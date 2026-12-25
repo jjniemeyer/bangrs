@@ -29,11 +29,11 @@ fn replace_all_sets_rows() {
     ]);
     assert_eq!(model.row_count(), 3);
     assert_eq!(
-        model.row_data(0).unwrap().text.as_str(),
+        model.row_data(0).unwrap().label.as_str(),
         "Artist A — Song A"
     );
     assert_eq!(
-        model.row_data(2).unwrap().text.as_str(),
+        model.row_data(2).unwrap().label.as_str(),
         "Artist C — Song C"
     );
 }
@@ -58,12 +58,12 @@ fn replace_all_empties_existing() {
 fn replace_all_replaces_existing() {
     let model = TrackListModel::new();
     model.replace_all(&[row(1, "Old", "Old Title")]);
-    assert_eq!(model.row_data(0).unwrap().text.as_str(), "Old — Old Title");
+    assert_eq!(model.row_data(0).unwrap().label.as_str(), "Old — Old Title");
     model.replace_all(&[row(99, "New", "New Title"), row(100, "New2", "New Title 2")]);
     assert_eq!(model.row_count(), 2);
-    assert_eq!(model.row_data(0).unwrap().text.as_str(), "New — New Title");
+    assert_eq!(model.row_data(0).unwrap().label.as_str(), "New — New Title");
     assert_eq!(
-        model.row_data(1).unwrap().text.as_str(),
+        model.row_data(1).unwrap().label.as_str(),
         "New2 — New Title 2"
     );
 }
@@ -71,14 +71,14 @@ fn replace_all_replaces_existing() {
 #[test]
 fn projection_uses_title_only_when_artist_empty() {
     let t = row(1, "", "Bare Title");
-    assert_eq!(TrackListModel::project(&t).text.as_str(), "Bare Title");
+    assert_eq!(TrackListModel::project(&t).label.as_str(), "Bare Title");
 }
 
 #[test]
 fn projection_formats_artist_title() {
     let t = row(1, "The Band", "The Song");
     assert_eq!(
-        TrackListModel::project(&t).text.as_str(),
+        TrackListModel::project(&t).label.as_str(),
         "The Band — The Song"
     );
 }
@@ -89,8 +89,8 @@ fn cached_view_matches_projection_after_replace_all() {
     let src = vec![row(1, "A", "X"), row(2, "", "Y"), row(3, "B", "Z")];
     model.replace_all(&src);
     for (i, t) in src.iter().enumerate() {
-        let expected = TrackListModel::project(t).text.to_string();
-        let actual = model.row_data(i).unwrap().text.to_string();
+        let expected = TrackListModel::project(t).label.to_string();
+        let actual = model.row_data(i).unwrap().label.to_string();
         assert_eq!(actual, expected, "row {i} cache mismatch");
     }
 }

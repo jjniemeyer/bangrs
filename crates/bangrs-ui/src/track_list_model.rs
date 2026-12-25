@@ -4,15 +4,16 @@
 //! keeps its source `TrackRow` alongside the pre-projected list item, so the
 //! projection cost is paid once per library swap rather than on every timer tick.
 
+use crate::{RowIcon, RowItem};
 use bangrs_core::TrackRow;
-use slint::{Model, ModelNotify, ModelTracker, SharedString, StandardListViewItem};
+use slint::{Model, ModelNotify, ModelTracker};
 use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
 pub struct TrackListRow {
     pub src: TrackRow,
-    pub view: StandardListViewItem,
+    pub view: RowItem,
 }
 
 pub struct TrackListModel {
@@ -41,14 +42,18 @@ impl TrackListModel {
         self.notify.reset();
     }
 
-    /// Pure projection `TrackRow` -> `StandardListViewItem`.
-    pub fn project(t: &TrackRow) -> StandardListViewItem {
-        let label = if t.artist.is_empty() {
-            t.title.clone()
-        } else {
-            format!("{} — {}", t.artist, t.title)
+    /// Pure projection `TrackRow` -> `RowItem`.
+    pub fn project(t: &TrackRow) -> RowItem {
+        let label = match t.artist.is_empty() {
+            true => t.title.clone(),
+            false => format!("{} — {}", t.artist, t.title),
         };
-        StandardListViewItem::from(SharedString::from(label))
+        RowItem {
+            label: label.into(),
+            title: t.title.as_str().into(),
+            icon: RowIcon::Blank,
+            ..RowItem::default()
+        }
     }
 
     /// Read-only access to current rows.
@@ -58,7 +63,7 @@ impl TrackListModel {
 }
 
 impl Model for TrackListModel {
-    type Data = StandardListViewItem;
+    type Data = RowItem;
 
     fn row_count(&self) -> usize {
         self.rows.borrow().len()
