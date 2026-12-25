@@ -81,6 +81,8 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
 pub fn restore_settings(window: &MainWindow, settings: &Settings) {
     window.set_theme_mode(settings.theme().index());
     window.set_sidebar_hidden(settings.hide_sidebar.is_on());
+    window.set_volume(settings.volume());
+    window.set_heard_volume(settings.volume());
 }
 
 fn wire_settings(window: &MainWindow, fx: &Arc<MainSideEffects>) {
@@ -95,6 +97,16 @@ fn wire_settings(window: &MainWindow, fx: &Arc<MainSideEffects>) {
     window.on_sidebar_toggled(move |hidden| {
         if let Err(e) = f.settings.hide_sidebar.save(hidden) {
             tracing::warn!("couldn't save the sidebar setting: {e}");
+        }
+    });
+
+    let f = fx.clone();
+    window.on_volume_edited(move |level| f.volume.set(level));
+
+    let f = fx.clone();
+    window.on_volume_released(move |level| {
+        if let Err(e) = f.settings.save_volume(level) {
+            tracing::warn!("couldn't save the volume: {e}");
         }
     });
 }

@@ -87,12 +87,19 @@ impl Settings {
 
     /// The saved level, or full.
     pub fn volume(&self) -> f32 {
-        1.0
+        self.volume
+            .read()
+            .and_then(|text| text.trim().parse().ok())
+            .filter(|level| *level > 0.0 && *level <= 1.0)
+            .unwrap_or(1.0)
     }
 
     /// Silence isn't saved, so bangrs never starts silent.
-    pub fn save_volume(&self, _level: f32) -> io::Result<()> {
-        Ok(())
+    pub fn save_volume(&self, level: f32) -> io::Result<()> {
+        match level > 0.0 {
+            true => self.volume.write(&level.to_string()),
+            false => Ok(()),
+        }
     }
 }
 

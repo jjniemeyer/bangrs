@@ -158,7 +158,10 @@ impl Default for Volume {
 
 impl Volume {
     /// `level` is the slider, from 0 to 1.
-    pub fn set(&self, _level: f32) {}
+    pub fn set(&self, level: f32) {
+        let gain = level.clamp(0.0, 1.0).powi(3);
+        self.0.store(gain.to_bits(), Ordering::Relaxed);
+    }
 
     /// What samples are multiplied by.
     pub fn gain(&self) -> f32 {
@@ -258,7 +261,7 @@ impl CpalOutput {
         device: &cpal::Device,
         config: cpal::StreamConfig,
         sample_format: SampleFormat,
-        _volume: &Volume,
+        volume: &Volume,
     ) -> Result<(Self, Stream), cpal::Error> {
         // `Consumer` is not `Clone`: it moves into whichever match arm is
         // taken.
@@ -281,11 +284,16 @@ impl CpalOutput {
             }
         };
 
+        let volume = volume.clone();
+        // At the current level, so a reopened device doesn't fade in.
+        let mut fader = Fader { now: volume.gain() };
+
         let stream = match sample_format {
             SampleFormat::F32 => device.build_output_stream(
                 config,
                 move |data: &mut [f32], _| {
-                    drain_into(&mut consumer, &live, &discard, &health.short_reads, data)
+                    drain_into(&mut consumer, &live, &discard, &health.short_reads, data);
+                    fader.apply(data, volume.gain());
                 },
                 err_fn,
                 None,
@@ -299,7 +307,7 @@ impl CpalOutput {
                         &discard,
                         &health.short_reads,
                         data,
-                        f32_to_i16,
+                        faded(&mut fader, volume.gain(), f32_to_i16),
                     )
                 },
                 err_fn,
@@ -314,7 +322,7 @@ impl CpalOutput {
                         &discard,
                         &health.short_reads,
                         data,
-                        f32_to_u16,
+                        faded(&mut fader, volume.gain(), f32_to_u16),
                     )
                 },
                 err_fn,
@@ -460,23 +468,31 @@ fn drain_into_convert<T: Copy>(
 }
 
 /// Moves to a new gain a little per sample, so a change doesn't click.
-#[allow(dead_code)] // until `build` uses it
 struct Fader {
     now: f32,
 }
 
-#[allow(dead_code)]
+/// How far each sample moves toward a new gain. Most of a change is over
+/// in about 15 ms at 48 kHz stereo.
+const FADE: f32 = 0.002;
+
 impl Fader {
-    fn next(&mut self, sample: f32, _target: f32) -> f32 {
-        sample
+    fn next(&mut self, sample: f32, target: f32) -> f32 {
+        let left = target - self.now;
+        self.now = match left.abs() < 1e-4 {
+            true => target,
+            false => self.now + left * FADE,
+        };
+        sample * self.now
     }
 
     /// Fade a whole buffer, for a device that takes `f32`.
-    fn apply(&mut self, _data: &mut [f32], _target: f32) {}
+    fn apply(&mut self, data: &mut [f32], target: f32) {
+        data.iter_mut().for_each(|s| *s = self.next(*s, target));
+    }
 }
 
 /// `conv`, with the fader applied first.
-#[allow(dead_code)]
 fn faded<T>(fader: &mut Fader, target: f32, conv: fn(f32) -> T) -> impl FnMut(f32) -> T {
     move |s| conv(fader.next(s, target))
 }

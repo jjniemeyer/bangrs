@@ -856,6 +856,17 @@ export component MainWindow inherits Window {
             + floor(mod(ms, 60000) / 1000);
     }
 
+    // The level before a drag or key press, for unmuting after it ends at 0.
+    // A drag passes through very quiet levels, which aren't worth returning
+    // to.
+    property <float> grabbed-volume: 1.0;
+
+    function set-volume(level: float) {
+        if (level > 0) { root.heard-volume = level; }
+        root.volume = level;
+        root.volume-edited(level);
+    }
+
     // Keeps the standard widgets (the scroll bars) on the same theme.
     // `unknown` hands the choice back to the system.
     function apply-theme() {
@@ -1208,7 +1219,25 @@ export component MainWindow inherits Window {
                     horizontal-stretch: 10;
                     alignment: end;
                     spacing: 4px;
-                    // Slice D puts the volume here.
+                    IconButton {
+                        label: root.volume > 0 ? "Mute" : "Unmute";
+                        solid: Icons.speaker;
+                        outline: root.volume > 0 ? Icons.waves : Icons.muted;
+                        clicked => {
+                            root.set-volume(root.volume > 0 ? 0 : root.heard-volume);
+                        }
+                    }
+                    AccentSlider {
+                        preferred-width: 120px;
+                        label: "Volume";
+                        value: root.volume;
+                        grabbed => { root.grabbed-volume = root.heard-volume; }
+                        edited(level) => { root.set-volume(level); }
+                        released(level) => {
+                            if (level <= 0) { root.heard-volume = root.grabbed-volume; }
+                            root.volume-released(level);
+                        }
+                    }
                 }
             }
         }

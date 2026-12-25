@@ -48,6 +48,7 @@ fn main() -> anyhow::Result<()> {
     let covers = dirs.as_ref().map(|d| d.cache_dir().join("covers"));
     let settings = Settings::new(dirs.as_ref().map(|d| d.config_dir()));
     restore_settings(&window, &settings);
+    volume.set(settings.volume());
     let setting = Setting(dirs.map(|d| d.config_dir().join("download-artwork")));
     let online = Arc::new(AtomicBool::new(setting.is_on()));
     window.set_download_artwork(setting.is_on());
