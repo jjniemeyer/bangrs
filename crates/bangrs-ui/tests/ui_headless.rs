@@ -1241,3 +1241,44 @@ fn track_numbers_line_up_under_their_heading() {
     };
     assert_eq!(right("1"), right("#"));
 }
+
+// ----- playerUI C -----
+
+impl Harness {
+    /// Drag the slider `label` from one place to another, 0 to 1.
+    fn drag(&self, label: &str, from: f32, to: f32) {
+        let slider = &self.find(label)[0];
+        let (corner, size) = (slider.absolute_position(), slider.size());
+        let at = |part: f32| {
+            slint::LogicalPosition::new(corner.x + size.width * part, corner.y + size.height / 2.0)
+        };
+        let button = PointerEventButton::Left;
+        [
+            WindowEvent::PointerMoved { position: at(from) },
+            WindowEvent::PointerPressed {
+                position: at(from),
+                button,
+            },
+            WindowEvent::PointerMoved { position: at(to) },
+            WindowEvent::PointerReleased {
+                position: at(to),
+                button,
+            },
+        ]
+        .into_iter()
+        .for_each(|e| self.window.window().dispatch_event(e));
+    }
+}
+
+#[test]
+fn releasing_the_bar_sends_a_seek() {
+    let h = Harness::new();
+    h.play_vorbis(); // v1, 1 s long
+    h.drag("Seek", 0.1, 0.5);
+    let sent = h.sent();
+    let [Command::Seek(to)] = sent[..] else {
+        panic!("sent {sent:?}")
+    };
+    assert!((480..=520).contains(&to.as_millis()), "sought {to:?}");
+    assert_eq!(h.window.get_position_ms() as u128, to.as_millis());
+}

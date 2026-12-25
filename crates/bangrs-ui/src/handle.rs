@@ -148,4 +148,13 @@ mod tests {
         let sent: Vec<_> = rx.try_iter().collect();
         assert_eq!(sent, [Command::Next, Command::Previous]);
     }
+
+    #[test]
+    fn the_handle_shows_the_new_position_at_once() {
+        let (h, rx) = fresh_handle();
+        let to = Duration::from_millis(42_000);
+        h.seek(to).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), Command::Seek(to));
+        assert_eq!(h.position(), to, "before the engine has seen it");
+    }
 }

@@ -802,6 +802,7 @@ export component MainWindow inherits Window {
     in-out property <string> now-title: "";
     in-out property <string> now-subtitle: "";
     in-out property <int> duration-ms: 0;
+    callback seek-requested(int); // the new position in ms, on release
     in-out property <int> playing-row: -1; // row in `tracks`, or -1
     
     // Above the tracks. Empty when none are listed.
