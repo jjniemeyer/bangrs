@@ -1209,3 +1209,35 @@ fn the_bar_shows_the_title_and_length() {
     assert_eq!(h.window.get_now_title(), "");
     assert!(h.find("Seek").is_empty());
 }
+
+#[test]
+fn the_album_title_has_room_in_the_smallest_window() {
+    // Beside a cover, with the sidebar open and several formats.
+    let h = Harness::new();
+    let tracks = two_formats()
+        .into_iter()
+        .map(|t| Track {
+            album: Some("Sheik".into()),
+            cover: Some(cover(3, 10)),
+            ..t
+        })
+        .collect();
+    h.fx.apply_library("/m".into(), tracks, 0);
+    h.click("X");
+    let window = h.window.window();
+    window.set_size(slint::LogicalSize::new(760.0, 480.0));
+    let width = h.find("Sheik")[0].size().width;
+    assert!(width >= 200.0, "only {width} px wide");
+}
+
+#[test]
+fn track_numbers_line_up_under_their_heading() {
+    let h = Harness::new();
+    h.load_shelf();
+    h.open_gears();
+    let right = |label: &str| {
+        let e = &h.find(label)[0];
+        e.absolute_position().x + e.size().width
+    };
+    assert_eq!(right("1"), right("#"));
+}
