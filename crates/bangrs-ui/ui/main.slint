@@ -1174,16 +1174,20 @@ export component MainWindow inherits Window {
                     if root.duration-ms > 0: HorizontalLayout {
                         spacing: 12px;
                         Label {
-                            text: root.clock(root.position-ms);
+                            // Follows the thumb during a drag.
+                            text: root.clock(seek-bar.shown * root.duration-ms);
                             width: 48px;
                             font-size: 13px;
                             color: Theme.muted;
                             horizontal-alignment: right;
                         }
-                        AccentSlider {
+                        seek-bar := AccentSlider {
                             label: "Seek";
-                            enabled: false; // Slice C turns it on.
                             value: root.position-ms / root.duration-ms;
+                            released(part) => {
+                                root.position-ms = round(part * root.duration-ms);
+                                root.seek-requested(root.position-ms);
+                            }
                         }
                         Label {
                             text: root.clock(root.duration-ms);

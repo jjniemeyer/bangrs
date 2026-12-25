@@ -7,6 +7,7 @@ use crate::settings::{Settings, Theme};
 use crate::side_effects::MainSideEffects;
 use bangrs_core::{BrowseMode, Step};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Wire every callback except Pick Library, which needs the picker,
 /// scanner and dispatcher, and stays in `main.rs`.
@@ -62,6 +63,12 @@ pub fn wire_window(window: &MainWindow, fx: Arc<MainSideEffects>) {
     let f = fx.clone();
     window.on_skip_clicked(move || {
         let _ = f.link.lock().unwrap().handle.next();
+    });
+
+    let f = fx.clone();
+    window.on_seek_requested(move |ms| {
+        let to = Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        let _ = f.link.lock().unwrap().handle.seek(to);
     });
 
     window.on_format_chosen(move |label| {

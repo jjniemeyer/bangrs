@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -85,6 +85,51 @@ impl ActiveTrack {
     fn position_ms(&self) -> u64 {
         self.frames_played.saturating_mul(1000) / u64::from(self.sample_rate.max(1))
     }
+
+    /// Go to the packet that holds `to`, so it can land slightly early.
+    /// Past the end counts as the last frame.
+    fn seek(&mut self, to: Duration) -> Result<(), SymphoniaError> {
+        let (start, last) = self
+            .format
+            .tracks()
+            .iter()
+            .find(|t| t.id == self.track_id)
+            .map(|t| &t.codec_params)
+            .map_or((0, u64::MAX), |p| {
+                let last = p.n_frames.map(|n| n.saturating_sub(1));
+                (p.start_ts, last.unwrap_or(u64::MAX))
+            });
+        let frame = to.as_secs_f64() * f64::from(self.sample_rate);
+        let found = self.format.seek(
+            SeekMode::Accurate,
+            SeekTo::TimeStamp {
+                ts: start.saturating_add((frame as u64).min(last)),
+                track_id: self.track_id,
+            },
+        )?;
+        self.decoder.reset();
+        self.frames_played = found.actual_ts.saturating_sub(start);
+        Ok(())
+    }
+}
+
+/// Move the active track, if there is one, and drop what was buffered.
+/// Otherwise about 250 ms from the old place would play first.
+fn seek_active<O: Output>(
+    active: &mut Option<ActiveTrack>,
+    output: &mut O,
+    position: &AtomicU64,
+    to: Duration,
+) {
+    active.iter_mut().for_each(|track| {
+        // Before the seek, which may wait for the disk.
+        position.store(to.as_millis() as u64, Ordering::Relaxed);
+        match track.seek(to) {
+            Ok(()) => output.clear(),
+            Err(e) => tracing::warn!("couldn't seek: {e}"),
+        }
+        position.store(track.position_ms(), Ordering::Relaxed);
+    });
 }
 
 enum DecodeStep {
@@ -610,8 +655,10 @@ pub fn run_with<D: Device>(
                     let _ = tx.send(Event::PlaybackStopped);
                 }
             }
-            Ok(Command::Seek(_)) => {
-                // TODO: symphonia seek — no-op for now.
+            Ok(Command::Seek(to)) => {
+                seek_active(&mut active, &mut output, &position, to);
+                // The buffer is empty now, which isn't stutter.
+                watching = false;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

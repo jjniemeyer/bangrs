@@ -46,8 +46,13 @@ impl PlayerHandle {
     pub fn stop(&self) -> Result<(), HandleError> {
         send(&self.tx, Command::Stop)
     }
-    pub fn seek(&self, position: Duration) -> Result<(), HandleError> {
-        send(&self.tx, Command::Seek(position))
+    /// The new position shows at once, so the bar doesn't jump back while
+    /// the engine catches up.
+    pub fn seek(&self, to: Duration) -> Result<(), HandleError> {
+        send(&self.tx, Command::Seek(to))?;
+        self.position
+            .store(to.as_millis() as u64, Ordering::Relaxed);
+        Ok(())
     }
     pub fn set_library(&self, lib: Arc<Library>) -> Result<(), HandleError> {
         send(&self.tx, Command::SetLibrary(lib))
