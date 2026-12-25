@@ -7,6 +7,7 @@
 use crate::library::{AudioFormat, Track, TrackId};
 use camino::Utf8Path;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Duration;
 
 /// Track ids per format, each list in disc and track order with copies
 /// hidden.
@@ -62,8 +63,43 @@ pub struct Heading {
 
 /// The heading for the listed tracks. `None` when none are listed.
 /// `found` holds years read after the scan.
-pub fn heading(_tracks: &[&Track], _found: &HashMap<TrackId, Option<u16>>) -> Option<Heading> {
-    None
+pub fn heading(tracks: &[&Track], found: &HashMap<TrackId, Option<u16>>) -> Option<Heading> {
+    let year_of = |t: &&Track| t.year.or_else(|| found.get(&t.id).copied().flatten());
+    let folder = tracks.first()?.path.parent().and_then(|d| d.file_name());
+    let albums = names(tracks, |t| &t.album);
+    let title = match albums.len() {
+        1 => albums.into_values().next(),
+        _ => folder,
+    };
+    let years: BTreeSet<Option<u16>> = tracks.iter().map(year_of).collect();
+    let year = match years.len() {
+        1 => years.into_iter().flatten().next(),
+        _ => None,
+    };
+    let count = match tracks.len() {
+        1 => "1 track".to_string(),
+        n => format!("{n} tracks"),
+    };
+    let length = length_text(tracks.iter().map(|t| t.duration).sum());
+    let details: Vec<String> = year
+        .map(|y| y.to_string())
+        .into_iter()
+        .chain([count, length])
+        .collect();
+    Some(Heading {
+        title: title.unwrap_or_default().to_string(),
+        artist: artist_of(tracks).name,
+        details: details.join(" · "),
+    })
+}
+
+/// To the nearest minute, and at least one.
+fn length_text(total: Duration) -> String {
+    let minutes = ((total.as_secs() + 30) / 60).max(1);
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) => format!("{h} h {m} min"),
+    }
 }
 
 /// Group tracks into albums, in artist then title order.

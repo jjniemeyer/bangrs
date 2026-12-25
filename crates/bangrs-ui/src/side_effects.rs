@@ -187,9 +187,29 @@ impl MainSideEffects {
         }
     }
 
+    /// Ask for the open album's missing years. A failed send means the
+    /// thread is gone, and the album simply shows no year.
+    fn ask_for_years(&self, vm: &ViewModel) {
+        Some(vm.wanted_years())
+            .filter(|files| !files.is_empty())
+            .into_iter()
+            .for_each(|files| {
+                let _ = self.years.send(files);
+            });
+    }
+
     /// Years from the thread. Runs on the UI thread, like
     /// `cover_arrived`.
-    pub fn years_arrived(&self, _found: HashMap<TrackId, Option<u16>>) {}
+    pub fn years_arrived(&self, found: HashMap<TrackId, Option<u16>>) {
+        let vm = {
+            let mut vm = self.vm.lock().unwrap();
+            *vm = vm.clone().add_years(found);
+            vm.clone()
+        };
+        if let Some(w) = self.window_weak.upgrade() {
+            show_heading(&w, &vm);
+        }
+    }
 
     /// The switch. Turning it on also asks for the open album's cover.
     pub fn set_download_artwork(&self, on: bool) {
@@ -227,6 +247,7 @@ impl MainSideEffects {
             self.refresh(&w, vm);
         }
         self.ask_for_cover(vm);
+        self.ask_for_years(vm);
     }
 }
 
@@ -274,6 +295,14 @@ pub fn show_browser(w: &crate::MainWindow, vm: &ViewModel) {
         .collect();
     w.set_formats(ModelRc::new(VecModel::from(formats)));
     w.set_format(vm.nav.format.map(|f| f.label()).unwrap_or_default().into());
+    show_heading(w, vm);
+}
+
+fn show_heading(w: &crate::MainWindow, vm: &ViewModel) {
+    let heading = vm.heading().unwrap_or_default();
+    w.set_album_title(heading.title.into());
+    w.set_album_artist(heading.artist.into());
+    w.set_album_details(heading.details.into());
 }
 
 fn utf8(path: PathBuf) -> Utf8PathBuf {

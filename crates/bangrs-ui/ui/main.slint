@@ -450,6 +450,103 @@ component ColumnTitle inherits Label {
     color: Theme.muted;
 }
 
+// Slider from 0 to 1. `grabbed` fires before a drag or a key press moves
+// it, `edited` while it moves, and `released` at the end.
+component AccentSlider {
+    in property <string> label;
+    in property <float> value;
+    in property <bool> enabled: true;
+    callback grabbed();
+    callback edited(float);
+    callback released(float);
+
+    property <float> drag-value;
+    // Where the thumb is: under the pointer during a drag.
+    out property <float> shown: max(0, min(1,
+        touch.pressed ? root.drag-value : root.value));
+
+    min-width: 60px;
+    min-height: 20px;
+    horizontal-stretch: 1;
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-value: round(root.shown * 100);
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { root.nudge(0.05); }
+    accessible-action-decrement => { root.nudge(-0.05); }
+
+    function drag-to(position: length) {
+        root.drag-value = max(0, min(1, position / root.width));
+        root.edited(root.drag-value);
+    }
+    // Rounded to 1%, so steps down end at exactly 0.
+    function nudge(by: float) {
+        if (root.enabled) {
+            root.grabbed();
+            root.drag-value =
+                max(0, min(1, round((root.value + by) * 100) / 100));
+            root.edited(root.drag-value);
+            root.released(root.drag-value);
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                root.nudge(-0.05);
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.nudge(0.05);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    Rectangle {
+        x: 0px;
+        width: root.width * root.shown;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    if root.enabled: Rectangle {
+        x: (root.width - self.width) * root.shown;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: Theme.thumb;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        moved => {
+            if (self.pressed) { root.drag-to(self.mouse-x); }
+        }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left) {
+                if (event.kind == PointerEventKind.down) {
+                    root.grabbed();
+                    root.drag-to(self.mouse-x);
+                } else if (event.kind == PointerEventKind.up) {
+                    root.released(root.drag-value);
+                }
+            }
+        }
+    }
+}
+
 // Either list. Like StandardListView, `current-item` is two-way, and
 // `current-item-changed` fires for clicks and keys but not when Rust sets
 // the row.
@@ -478,6 +575,9 @@ component RowList {
     accessible-label: root.label;
 
     changed current-item => { root.cursor = root.current-item; }
+    changed playing-row => {
+        if (root.playing-row >= 0) { root.reveal(root.playing-row); }
+    }
 
     function choose(row: int) {
         if (row >= 0 && row < root.model.length && row != root.current-item) {
@@ -743,6 +843,12 @@ export component MainWindow inherits Window {
             root.play-clicked();
         }
     }
+    pure function clock(ms: int) -> string {
+        return floor(ms / 60000) + ":"
+            + (floor(mod(ms, 60000) / 1000) < 10 ? "0" : "")
+            + floor(mod(ms, 60000) / 1000);
+    }
+
     // Keeps the standard widgets (the scroll bars) on the same theme.
     // `unknown` hands the choice back to the system.
     function apply-theme() {
@@ -899,7 +1005,8 @@ export component MainWindow inherits Window {
                 padding: 12px;
                 spacing: 12px;
 
-                if root.shown-cover.width > 0 || root.formats.length > 1:
+                if root.shown-cover.width > 0 || root.album-title != ""
+                    || root.formats.length > 1:
                 HorizontalLayout {
                     vertical-stretch: 0;
                     padding-left: 12px;
@@ -918,7 +1025,18 @@ export component MainWindow inherits Window {
                         alignment: end;
                         horizontal-stretch: 1;
                         spacing: 6px;
-                        // Slice B puts the album's name here.
+                        Text {
+                            text: root.album-title;
+                            color: Theme.text;
+                            font-size: 26px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        if root.album-artist != "": Label { text: root.album-artist; }
+                        if root.album-details != "": Label {
+                            text: root.album-details;
+                            color: Theme.muted;
+                        }
                     }
                     // Format, always on one line.
                     if root.formats.length > 1: VerticalLayout {
@@ -943,6 +1061,7 @@ export component MainWindow inherits Window {
                     label: "Tracks";
                     model: root.tracks;
                     columns: true;
+                    playing-row: root.playing-row;
                     select-on-move: true;
                     // Two-way, so Rust clearing selected-row also clears
                     // the highlight.
@@ -1001,9 +1120,15 @@ export component MainWindow inherits Window {
                         alignment: center;
                         horizontal-stretch: 1;
                         Label {
-                            text: root.is-playing ? "Playing"
+                            text: root.now-title != "" ? root.now-title
+                                : root.is-playing ? "Playing"
                                 : root.is-paused ? "Paused" : "Stopped";
                             font-weight: 600;
+                        }
+                        if root.now-subtitle != "": Label {
+                            text: root.now-subtitle;
+                            font-size: 13px;
+                            color: Theme.muted;
                         }
                     }
                 }
@@ -1042,6 +1167,27 @@ export component MainWindow inherits Window {
                             solid: Icons.skip;
                             enabled: root.can-skip;
                             clicked => { root.skip-clicked(); }
+                        }
+                    }
+                    if root.duration-ms > 0: HorizontalLayout {
+                        spacing: 12px;
+                        Label {
+                            text: root.clock(root.position-ms);
+                            width: 48px;
+                            font-size: 13px;
+                            color: Theme.muted;
+                            horizontal-alignment: right;
+                        }
+                        AccentSlider {
+                            label: "Seek";
+                            enabled: false; // Slice C turns it on.
+                            value: root.position-ms / root.duration-ms;
+                        }
+                        Label {
+                            text: root.clock(root.duration-ms);
+                            width: 48px;
+                            font-size: 13px;
+                            color: Theme.muted;
                         }
                     }
                 }

@@ -1,12 +1,13 @@
 use bangrs_art::{ArchiveSource, CoverWorker, DiskCache, GAP};
 use bangrs_core::{Library, ViewModel};
-use bangrs_scan::{FilesystemScanner, Scanner, Store};
+use bangrs_scan::{FilesystemScanner, Scanner, Store, read_year};
 use bangrs_ui::artwork::{Artwork, Setting, deliver_to};
 use bangrs_ui::dispatcher::{Dispatcher, SlintDispatcher};
 use bangrs_ui::handlers::{ActivationHandler, SelectionHandler};
 use bangrs_ui::picker::{FolderPicker, RfdPicker};
 use bangrs_ui::settings::Settings;
 use bangrs_ui::side_effects::{EngineLink, MainSideEffects, UiSideEffects, spawn_engine};
+use bangrs_ui::years::{deliver_years_to, run_years};
 use bangrs_ui::{
     LibraryWork, MainWindow, PickState, bind, on_pick_library, open_last, rescan, restore_settings,
     wire_window,
@@ -48,7 +49,7 @@ fn main() -> anyhow::Result<()> {
     let online = Arc::new(AtomicBool::new(setting.is_on()));
     window.set_download_artwork(setting.is_on());
     let (requests, asked) = mpsc::channel();
-    let (years, _albums) = mpsc::channel();
+    let (years, albums) = mpsc::channel();
 
     let main_fx = Arc::new(MainSideEffects {
         link: link.clone(),
@@ -77,6 +78,8 @@ fn main() -> anyhow::Result<()> {
     };
     let deliver = deliver_to(Arc::downgrade(&main_fx), dispatcher.clone());
     thread::spawn(move || worker.run(asked, deliver));
+    let deliver = deliver_years_to(Arc::downgrade(&main_fx), dispatcher.clone());
+    thread::spawn(move || run_years(albums, read_year, deliver));
 
     let work = LibraryWork {
         scanner,

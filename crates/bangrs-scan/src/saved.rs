@@ -43,6 +43,9 @@ struct SavedTrack {
     format: String,
     cover: Option<u64>,
     release: Option<String>,
+    /// Missing in libraries saved before 0.4.2. They load without years,
+    /// which are then read per album, so `FORMAT` wasn't raised for this.
+    year: Option<u16>,
 }
 
 /// Where libraries are kept. Without folders it holds nothing.
@@ -170,7 +173,7 @@ fn saved_track(t: &Track, covers: &Covers) -> SavedTrack {
         format,
         cover,
         release,
-        year: _,
+        year,
     } = t;
     let key = |c: &Cover| {
         covers
@@ -190,6 +193,7 @@ fn saved_track(t: &Track, covers: &Covers) -> SavedTrack {
         format: format.label().into(),
         cover: cover.as_ref().and_then(key),
         release: release.map(|r| r.to_string()),
+        year: *year,
     }
 }
 
@@ -228,7 +232,7 @@ fn entry(f: SavedFile, scanner: &dyn Scanner, covers: &Covers) -> Option<Entry> 
             format: AudioFormat::from_label(&t.format)?,
             cover,
             release: t.release.as_deref().and_then(ReleaseId::parse),
-            year: None,
+            year: t.year,
         }),
     })
 }

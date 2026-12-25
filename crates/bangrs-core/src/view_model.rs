@@ -64,6 +64,21 @@ pub struct NowPlaying {
     pub duration_ms: u64,
 }
 
+impl From<&Track> for NowPlaying {
+    fn from(t: &Track) -> Self {
+        let parts: Vec<&str> = [&t.artist, &t.album]
+            .into_iter()
+            .filter_map(|p| p.as_deref())
+            .collect();
+        Self {
+            id: t.id,
+            title: t.title.clone(),
+            subtitle: parts.join(" — "),
+            duration_ms: t.duration.as_millis() as u64,
+        }
+    }
+}
+
 impl ViewModel {
     pub fn apply(mut self, ev: &Event) -> Self {
         match ev {
@@ -71,6 +86,7 @@ impl ViewModel {
                 self.is_playing = true;
                 self.is_paused = false;
                 self.current_track = Some(*track_id);
+                self.now = self.now_from(*track_id);
                 self.error_banner = None;
                 // The highlight follows playback. A list from a replaced
                 // library has no row to move it to.
@@ -122,7 +138,7 @@ impl ViewModel {
             Some(Tally::Over(Some(banner))) => self.error_banner = Some(banner),
             _ => {}
         }
-        self
+        self.keep_now()
     }
     /// The UI sent `Command::PlayList { tracks, start }` with the shown
     /// tracks.
@@ -130,6 +146,7 @@ impl ViewModel {
         Self {
             list_cover: self.shown_cover(),
             list_release: self.wanted_cover(),
+            list_library: self.library.clone(),
             list: ListTally::new(tracks, start),
             playing_from: self.nav.source(&self.catalog).cloned().unwrap_or_default(),
             ..self
@@ -226,6 +243,7 @@ impl ViewModel {
     }
     /// The UI sent `Command::SetList` whose `after` is `upcoming`.
     pub fn set_upcoming(mut self, upcoming: &[TrackId]) -> Self {
+        self.list_library = self.library.clone();
         self.list = match (self.list.take(), self.current_track) {
             (Some(t), Some(current)) => Some(t.set_upcoming(upcoming, current)),
             (list, _) => list,
@@ -273,9 +291,26 @@ impl ViewModel {
 }
 
 impl ViewModel {
+    fn now_from(&self, id: TrackId) -> Option<NowPlaying> {
+        self.list_library
+            .get(id)
+            .or_else(|| self.library.get(id))
+            .map(NowPlaying::from)
+    }
+
+    /// Between two tracks the list is still going, so the text stays.
+    fn keep_now(mut self) -> Self {
+        let going = self.current_track.is_some() || self.list.is_some();
+        self.now = self.now.take().filter(|_| going);
+        self
+    }
+
     /// The playing track's row in the track list, or -1.
     pub fn playing_row(&self) -> i32 {
-        -1
+        self.now
+            .as_ref()
+            .and_then(|n| self.tracks.iter().position(|r| r.id == n.id))
+            .map_or(-1, |i| i as i32)
     }
 
     /// The heading for the listed tracks.
@@ -290,11 +325,18 @@ impl ViewModel {
 
     /// The listed tracks whose year nobody has looked for yet.
     pub fn wanted_years(&self) -> Vec<(TrackId, Utf8PathBuf)> {
-        Vec::new()
+        self.tracks
+            .iter()
+            .filter_map(|r| self.library.get(r.id))
+            .filter(|t| t.year.is_none() && !self.years.contains_key(&t.id))
+            .map(|t| (t.id, t.path.clone()))
+            .collect()
     }
 
-    pub fn add_years(self, _found: HashMap<TrackId, Option<u16>>) -> Self {
-        self
+    pub fn add_years(self, found: HashMap<TrackId, Option<u16>>) -> Self {
+        let mut years = self.years;
+        Arc::make_mut(&mut years).extend(found);
+        Self { years, ..self }
     }
 }
 
@@ -317,10 +359,12 @@ pub struct Change {
 
 impl Change {
     /// The effect of reading one file. Covers aren't compared: a picture
-    /// read again is a new `Cover`, even if it looks the same.
+    /// read again is a new `Cover`, even if it looks the same. Years aren't
+    /// either, or a rescan would report every file that gains one.
     pub fn of(old: Option<&Track>, new: Option<&Track>) -> Self {
         let bare = |t: &Track| Track {
             cover: None,
+            year: None,
             ..t.clone()
         };
         match (old, new) {
